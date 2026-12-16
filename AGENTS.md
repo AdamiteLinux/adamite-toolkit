@@ -54,7 +54,7 @@ The checks, in order:
 
 ## Current state (2026-12-10)
 
-- Toolkit: committed on `master` (`b9425b6`); no remote yet. 5 unit tests pass and clippy is clean.
+- Toolkit: on GitHub at `lutvzn/adamite-toolkit` (public, AGPL-3.0-only), released as v0.1.0 with a vendor tarball, and packaged as `adamite-toolkit` in `adamite-pkgs` `master` (2026-12-16). Not in the Adamite image yet. 5 unit tests pass and clippy is clean.
 - `adamite-pkgs`: two commits on `hyprpm-space-builds`; `master` is unchanged and nothing is pushed. Check whether pushing triggers RPM publishing before you push.
 - Built RPMs are in `adamite-pkgs/out/built/` (`0.57.2-2`). They predate the `adamite check hyprpm` hint rename, so rebuild before you use them.
 - The SDK is not published to `pkgs.adamite.org`, so `setup`'s install step reports "No match". For local testing, install the RPM by hand: `spaces enter --root fedora -- dnf install --setopt=install_weak_deps=False ~/Projects/adamite-pkgs/out/built/adamite-hyprland-plugin-sdk-*.rpm`
