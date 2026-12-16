@@ -40,7 +40,12 @@ fn main() -> ExitCode {
 fn check() -> ExitCode {
     let host = report("Host Hyprland", host_hyprland());
     let info = space_info();
-    report("Space", info.as_ref().map(|_| format!("'{SPACE}' exists")).map_err(String::clone));
+    report(
+        "Space",
+        info.as_ref()
+            .map(|_| format!("'{SPACE}' exists"))
+            .map_err(String::clone),
+    );
     let (Some(host), Ok(info)) = (host, info) else {
         return ExitCode::FAILURE;
     };
@@ -64,37 +69,60 @@ fn setup() -> Result<(), ()> {
 
     // Create the folder first so the spaces wizards offer it for sharing.
     let dir = home().map(|h| h.join(BUILD_DIR));
-    report("Build folder", dir.and_then(|d| fs::create_dir_all(&d).map(|_| format!("~/{BUILD_DIR}")).map_err(|e| e.to_string())))
-        .ok_or(())?;
+    report(
+        "Build folder",
+        dir.and_then(|d| {
+            fs::create_dir_all(&d)
+                .map(|_| format!("~/{BUILD_DIR}"))
+                .map_err(|e| e.to_string())
+        }),
+    )
+    .ok_or(())?;
 
     if !Path::new(INFO).exists() {
         println!(
             "\nNo '{SPACE}' Space yet. Opening `spaces create {SPACE}`:\n  \
              - choose Fedora {fedora}\n  - under home folders, share {BUILD_DIR}\n"
         );
-        report("Create Space", interactive(Command::new("spaces").args(["create", SPACE, "--no-enable"]))).ok_or(())?;
+        report(
+            "Create Space",
+            interactive(Command::new("spaces").args(["create", SPACE, "--no-enable"])),
+        )
+        .ok_or(())?;
     }
     let mut info = space_info().map_err(|e| println!("FAIL  Space: {e}"))?;
     println!("ok    Space: '{SPACE}' exists");
     report("Space release", release_check(&info, fedora)).ok_or(())?;
 
     if !shared_in_info(&info, uid()) {
-        println!("\n~/{BUILD_DIR} is not shared with the Space. Opening `spaces configure {SPACE}`:\n  - under home folders, share {BUILD_DIR}\n");
-        report("Configure Space", interactive(Command::new("spaces").args(["configure", SPACE]))).ok_or(())?;
+        println!(
+            "\n~/{BUILD_DIR} is not shared with the Space. Opening `spaces configure {SPACE}`:\n  - under home folders, share {BUILD_DIR}\n"
+        );
+        report(
+            "Configure Space",
+            interactive(Command::new("spaces").args(["configure", SPACE])),
+        )
+        .ok_or(())?;
         info = space_info().map_err(|e| println!("FAIL  Space: {e}"))?;
     }
     report("Shared build folder", folder_check(&info)).ok_or(())?;
 
     if sdk_check(&host).is_err() {
         let pkg = format!("{SDK}-{}", host.vr);
-        println!("\nInstalling {pkg} in the Space as root (asks for your password, then dnf asks to confirm):\n");
+        println!(
+            "\nInstalling {pkg} in the Space as root (asks for your password, then dnf asks to confirm):\n"
+        );
         let script = r#"set -e; [ -f "$1" ] || printf '%s' "$2" > "$1"; dnf install --setopt=install_weak_deps=False "$3""#;
         // `spaces enter` always exits 0; the sdk_check below is what tells whether it worked.
-        let _ = interactive(Command::new("spaces").args(["enter", "--root", SPACE, "--", "sh", "-c", script, "sh", REPO_FILE, REPO, &pkg]));
+        let _ = interactive(Command::new("spaces").args([
+            "enter", "--root", SPACE, "--", "sh", "-c", script, "sh", REPO_FILE, REPO, &pkg,
+        ]));
     }
     report("Plugin SDK", sdk_check(&host)).ok_or(())?;
 
-    println!("\nhyprpm is set up. Add plugins with `hyprpm add <repo>`, or rebuild with `hyprpm update`.");
+    println!(
+        "\nhyprpm is set up. Add plugins with `hyprpm add <repo>`, or rebuild with `hyprpm update`."
+    );
     Ok(())
 }
 
@@ -119,16 +147,27 @@ struct Hyprland {
 
 impl std::fmt::Display for Hyprland {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-        write!(f, "{} {} (built for Fedora {})", self.vr, self.arch, self.fedora)
+        write!(
+            f,
+            "{} {} (built for Fedora {})",
+            self.vr, self.arch, self.fedora
+        )
     }
 }
 
 fn host_hyprland() -> Result<Hyprland, String> {
-    let out = run(Command::new("rpm").args(["-q", "--qf", "%{VERSION}-%{RELEASE} %{ARCH}", "hyprland"]))
-        .map_err(|e| format!("Hyprland RPM not found: {e}"))?;
-    let (vr, arch) = out.split_once(' ').ok_or(format!("unexpected rpm output: {out}"))?;
+    let out =
+        run(Command::new("rpm").args(["-q", "--qf", "%{VERSION}-%{RELEASE} %{ARCH}", "hyprland"]))
+            .map_err(|e| format!("Hyprland RPM not found: {e}"))?;
+    let (vr, arch) = out
+        .split_once(' ')
+        .ok_or(format!("unexpected rpm output: {out}"))?;
     let fedora = fedora_of(vr).ok_or(format!("no .fcNN tag in Hyprland release {vr}"))?;
-    Ok(Hyprland { vr: vr.into(), arch: arch.into(), fedora })
+    Ok(Hyprland {
+        vr: vr.into(),
+        arch: arch.into(),
+        fedora,
+    })
 }
 
 /// "0.57.2-1.fc45" -> "45"
@@ -142,9 +181,9 @@ fn fedora_of(vr: &str) -> Option<String> {
 fn space_info() -> Result<Value, String> {
     let path = INFO;
     let text = fs::read_to_string(path).map_err(|e| match e.kind() {
-        io::ErrorKind::NotFound => format!(
-            "no '{SPACE}' Space. Run `adamite setup hyprpm` to create and set it up"
-        ),
+        io::ErrorKind::NotFound => {
+            format!("no '{SPACE}' Space. Run `adamite setup hyprpm` to create and set it up")
+        }
         _ => format!("cannot read {path}: {e}"),
     })?;
     let info: Value = serde_json::from_str(&text).map_err(|e| format!("invalid {path}: {e}"))?;
@@ -172,29 +211,45 @@ fn shared_in_info(info: &Value, uid: u32) -> bool {
 }
 
 fn home() -> Result<PathBuf, String> {
-    env::var_os("HOME").map(PathBuf::from).ok_or("HOME is not set".into())
+    env::var_os("HOME")
+        .map(PathBuf::from)
+        .ok_or("HOME is not set".into())
 }
 
 fn uid() -> u32 {
-    fs::metadata("/proc/self").map(|m| m.uid()).unwrap_or(u32::MAX)
+    fs::metadata("/proc/self")
+        .map(|m| m.uid())
+        .unwrap_or(u32::MAX)
 }
 
 fn folder_check(info: &Value) -> Result<String, String> {
     let dir = home()?.join(BUILD_DIR);
     let share_hint = format!("run `spaces configure {SPACE}` and share {BUILD_DIR}");
     if !dir.is_dir() {
-        return Err(format!("~/{BUILD_DIR} does not exist. Run `mkdir ~/{BUILD_DIR}`, then {share_hint}"));
+        return Err(format!(
+            "~/{BUILD_DIR} does not exist. Run `mkdir ~/{BUILD_DIR}`, then {share_hint}"
+        ));
     }
     if !shared_in_info(info, uid()) {
-        return Err(format!("~/{BUILD_DIR} is not shared with the Space; {share_hint}"));
+        return Err(format!(
+            "~/{BUILD_DIR} is not shared with the Space; {share_hint}"
+        ));
     }
     // Prove it is the same folder on both sides: write here, look for it in the Space.
     let probe = format!(".toolkit-probe-{}", std::process::id());
     fs::write(dir.join(&probe), b"").map_err(|e| format!("~/{BUILD_DIR} is not writable: {e}"))?;
-    let seen = space_run(&["sh", "-c", r#"test -f "$HOME/$1/$2" && test -w "$HOME/$1""#, "sh", BUILD_DIR, &probe]);
+    let seen = space_run(&[
+        "sh",
+        "-c",
+        r#"test -f "$HOME/$1/$2" && test -w "$HOME/$1""#,
+        "sh",
+        BUILD_DIR,
+        &probe,
+    ]);
     let _ = fs::remove_file(dir.join(&probe));
-    seen.map(|_| format!("~/{BUILD_DIR}"))
-        .map_err(|e| format!("~/{BUILD_DIR} is not visible or writable inside the Space ({e}); {share_hint}"))
+    seen.map(|_| format!("~/{BUILD_DIR}")).map_err(|e| {
+        format!("~/{BUILD_DIR} is not visible or writable inside the Space ({e}); {share_hint}")
+    })
 }
 
 fn sdk_check(host: &Hyprland) -> Result<String, String> {
@@ -232,7 +287,15 @@ fn abi_hash(json: &str) -> Result<String, String> {
 // `spaces enter` always exits 0, so the guest prints its real exit status as the last line.
 fn space_run(args: &[&str]) -> Result<String, String> {
     let out = run(Command::new("spaces")
-        .args(["enter", SPACE, "--", "sh", "-c", r#""$@"; s=$?; printf '\n%s\n' "$s""#, "sh"])
+        .args([
+            "enter",
+            SPACE,
+            "--",
+            "sh",
+            "-c",
+            r#""$@"; s=$?; printf '\n%s\n' "$s""#,
+            "sh",
+        ])
         .args(args))?;
     guest_status(&out)
 }
@@ -248,7 +311,9 @@ fn guest_status(out: &str) -> Result<String, String> {
 
 /// Runs a command on the user's terminal, for wizards and password prompts.
 fn interactive(cmd: &mut Command) -> Result<String, String> {
-    let status = cmd.status().map_err(|e| format!("{:?}: {e}", cmd.get_program()))?;
+    let status = cmd
+        .status()
+        .map_err(|e| format!("{:?}: {e}", cmd.get_program()))?;
     if status.success() {
         Ok("done".into())
     } else {
@@ -257,7 +322,9 @@ fn interactive(cmd: &mut Command) -> Result<String, String> {
 }
 
 fn run(cmd: &mut Command) -> Result<String, String> {
-    let out = cmd.output().map_err(|e| format!("{:?}: {e}", cmd.get_program()))?;
+    let out = cmd
+        .output()
+        .map_err(|e| format!("{:?}: {e}", cmd.get_program()))?;
     let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
     if out.status.success() {
         Ok(stdout)
@@ -275,7 +342,10 @@ mod tests {
     #[test]
     fn fedora_tag() {
         assert_eq!(fedora_of("0.57.2-1.fc45").as_deref(), Some("45"));
-        assert_eq!(fedora_of("0.0.0+git.325-1.fc45.ludos").as_deref(), Some("45"));
+        assert_eq!(
+            fedora_of("0.0.0+git.325-1.fc45.ludos").as_deref(),
+            Some("45")
+        );
         assert_eq!(fedora_of("0.57.2-1.el9"), None);
     }
 
@@ -289,15 +359,24 @@ mod tests {
 
     #[test]
     fn guest_exit_status() {
-        assert_eq!(guest_status("0.57.2-1.fc45 x86_64\n0"), Ok("0.57.2-1.fc45 x86_64".into()));
+        assert_eq!(
+            guest_status("0.57.2-1.fc45 x86_64\n0"),
+            Ok("0.57.2-1.fc45 x86_64".into())
+        );
         assert_eq!(guest_status("0"), Ok("".into()));
-        assert_eq!(guest_status("package x is not installed\n\n1"), Err("package x is not installed".into()));
+        assert_eq!(
+            guest_status("package x is not installed\n\n1"),
+            Err("package x is not installed".into())
+        );
         assert!(guest_status("").is_err());
     }
 
     #[test]
     fn abi() {
-        assert_eq!(abi_hash(r#"{"commit":"x","abiHash":"x_aq_0.15"}"#), Ok("x_aq_0.15".into()));
+        assert_eq!(
+            abi_hash(r#"{"commit":"x","abiHash":"x_aq_0.15"}"#),
+            Ok("x_aq_0.15".into())
+        );
         assert!(abi_hash(r#"{"abiHash":""}"#).is_err());
         assert!(abi_hash("not json").is_err());
     }
