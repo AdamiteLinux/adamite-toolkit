@@ -1,0 +1,79 @@
+# AGENTS.md
+
+Notes for agents continuing work on adamite-toolkit. Read `HANDOFF.md` for the original design brief.
+
+## What this is
+
+A Rust CLI for the Adamite distro (bootc, Fedora 45 based). A GUI comes later. The binary is `adamite`; the Cargo package is `adamite-toolkit`.
+
+The first feature is Hyprland plugin support. The host `hyprpm` manages and loads plugins, and the compiling happens in the user's `fedora` Space (anatase `spaces`), so the host needs no compiler.
+
+```
+adamite check hyprpm   # read-only; prints ok/FAIL with the exact fix, exits 1 on any failure
+adamite setup hyprpm   # creates and fixes what check reports, with the user confirming each change
+```
+
+## Layout
+
+- `src/main.rs` holds all the code, including the unit tests.
+- `serde_json` is the only dependency. Arguments are matched by hand, since there are only two subcommands.
+- The companion package work lives in `~/Projects/adamite-pkgs`, on branch `hyprpm-space-builds`:
+  - `specs/hyprland/hyprland.spec` builds `hyprland`, `hyprpm` (host manager, no compiler) and `adamite-hyprland-plugin-sdk` (headers, `hyprland.pc`, `hyprland-version.json` and the toolchain, for the Space).
+  - `specs/hyprland/hyprpm-packaged-headers.patch` (~740 lines) makes `hyprpm` build plugins in the Space. When you edit it, update its checksum in `specs/hyprland/sources`.
+
+## Building and testing
+
+- The host has no Rust. Build inside the Space, where `~/Projects` is shared:
+  `spaces enter fedora -- sh -c 'cd ~/Projects/adamite-toolkit && cargo build && cargo test && cargo clippy'`
+- Run the binary on the host: `./target/debug/adamite check hyprpm`.
+- Throwaway tests use `podman` with `registry.fedoraproject.org/fedora:45`. **Never mount `~/Projects` with `:Z`.** Relabeling hides the folder from the Space. Use `--security-opt label=disable`, and if it already happened, fix it with `restorecon -RF <path>`.
+- `hyprpm` refuses to run as root. Container tests need an ordinary user, plus a fake `spaces` and a fake Hyprland socket.
+- Anything that needs root or a polkit prompt (`spaces delete`, `spaces enter --root`, `sudo`) fails without a tty. Give the user the command to run instead.
+
+## How it works
+
+The checks, in order:
+1. **Host Hyprland:** the installed RPM's `.fcNN` tag gives the Fedora release the Space must use.
+2. **Space:** read from `/var/lib/spaces/fedora/info.json`. Never call `spaces enter` just to test whether a Space exists, because it creates a missing Space and enables its autostart.
+3. **Space release:** `info.json` `distribution.version` must match.
+4. **Shared build folder:** `~/HyprpmBuilds` must exist on the host, be in `info.json` `permissions.users[uid].permissions.home`, and be visible from the Space (tested by writing a probe file).
+5. **Plugin SDK:** installed in the Space, matching the host's architecture, with an `abiHash` equal to the host's `Hyprland --version-json`. The package release is deliberately ignored, the same as `hyprpm` does.
+
+`setup` order: create `~/HyprpmBuilds` → `spaces create fedora --no-enable` (wizard) → release check (never deletes or replaces a Space) → `spaces configure fedora` (wizard) → add the repo file and `dnf install` the matching SDK in the Space as root → re-check the SDK.
+
+## Known limits and workarounds
+
+- **`spaces enter SPACE -- CMD` always exits 0.** `spaces.priv` uses `machinectl shell`, which doesn't pass on the exit status. `systemd-run --machine=… --uid=… --wait --pipe|--pty` does (verified: it returns 7 for `exit 7`). Until upstream fixes it:
+  - The toolkit's `space_run` / `guest_status` print `$?` as the last output line and parse it.
+  - The `hyprpm` patch writes the status to `HyprpmBuilds/<job>.status`.
+  - Remove both once `spaces` is fixed.
+- **`spaces create` can't pick the release or extra shared folders unattended.** `--preset` always takes the default release (44) and a fixed folder list, so `setup` has to open the wizards. Upstream proposal: `--release` on `create`, and a repeatable `--share` on `create` and `configure`.
+- **`info.json` is not a documented interface.** There's no `spaces list` or `spaces info`. A JSON info command upstream would replace reading the file directly.
+- **Only top-level home folders can be shared**, which is why the build folder is `~/HyprpmBuilds` and not under `~/.cache`.
+- Upstream issues for the above go to https://github.com/anatase-org/spaces. Check the tracker for what has been filed.
+
+## Current state (2026-12-10)
+
+- Toolkit: committed on `master` (`b9425b6`); no remote yet. 5 unit tests pass and clippy is clean.
+- `adamite-pkgs`: two commits on `hyprpm-space-builds`; `master` is unchanged and nothing is pushed. Check whether pushing triggers RPM publishing before you push.
+- Built RPMs are in `adamite-pkgs/out/built/` (`0.57.2-2`). They predate the `adamite check hyprpm` hint rename, so rebuild before you use them.
+- The SDK is not published to `pkgs.adamite.org`, so `setup`'s install step reports "No match". For local testing, install the RPM by hand: `spaces enter --root fedora -- dnf install --setopt=install_weak_deps=False ~/Projects/adamite-pkgs/out/built/adamite-hyprland-plugin-sdk-*.rpm`
+- The user's `fedora` Space was recreated: Fedora 45, only `Downloads` shared, no SDK, no cargo. `check` currently fails the shared folder and SDK checks.
+- Verified end to end on the old Space: all four `hyprwm/hyprland-plugins` built in the Space, and `enable`, `reload` and `disable` worked on the live compositor. Failure cases (ABI mismatch, missing SDK, missing Space, a failed build during `update`, recovery) passed in a container.
+
+## Next steps
+
+1. Test `adamite setup hyprpm` from zero on the recreated Space; the user runs it in a host terminal.
+2. Rebuild the RPMs and publish the signed SDK.
+3. After publishing, update `~/Projects/adamite`: `.github/scripts/image-packages.sh`, `check-candidate-image.sh` (it still compiles headers on the host and only tests `PluginAPI.hpp`, which misses the renderer's `glslang` include), `readme.md` and `documentation/TESTING.md`.
+4. Not tested yet: a Fedora 44 Space via `hyprpm`, installed vs running Hyprland mismatch, an ABI-changing upgrade.
+5. Open questions:
+   - Ruizite also uses `adamite-pkgs`. This `hyprpm` can only build through a Space, so Ruizite may need a local build fallback.
+   - The `hyprpm` patch must be rebased with every Hyprland release. If that gets painful, move the build logic into the toolkit and shrink the patch.
+
+## Rules
+
+- `check` never changes anything. `setup` changes things only through the `spaces` wizards and dnf's own prompt.
+- Don't install packages, create or replace a Space, or enable services as a side effect of `hyprpm add` or `update`. Keep upstream `hyprpm`'s trust prompt.
+- Don't publish RPMs or switch the host deployment as a test.
+- Commit or push only when the user asks.
