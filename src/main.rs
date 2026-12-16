@@ -5,6 +5,7 @@ use std::process::{Command, ExitCode};
 use std::{env, fs, io};
 
 const SPACE: &str = "fedora";
+const BAZAAR: &str = "io.github.kolunmi.Bazaar";
 const SDK: &str = "adamite-hyprland-plugin-sdk";
 const SDK_IDENTITY: &str = "/usr/share/adamite-hyprland-plugin-sdk/hyprland-version.json";
 // shortcut: placeholder folder name, rename once the Space build backend settles on one
@@ -29,9 +30,35 @@ fn main() -> ExitCode {
             Ok(()) => ExitCode::SUCCESS,
             Err(()) => ExitCode::FAILURE,
         },
+        ["install", "bazaar"] => install_bazaar(),
         _ => {
-            eprintln!("usage: adamite check hyprpm\n       adamite setup hyprpm");
+            eprintln!(
+                "usage: adamite check hyprpm\n       adamite setup hyprpm\n       adamite install bazaar"
+            );
             ExitCode::from(2)
+        }
+    }
+}
+
+/// Installs Bazaar from Flathub for every user, or updates it. Flatpak asks polkit, which lets
+/// administrators through without a password.
+fn install_bazaar() -> ExitCode {
+    let status = Command::new("flatpak")
+        .args([
+            "install",
+            "--system",
+            "-y",
+            "--or-update",
+            "flathub",
+            BAZAAR,
+        ])
+        .status();
+    match status {
+        Ok(s) if s.success() => ExitCode::SUCCESS,
+        Ok(_) => ExitCode::FAILURE,
+        Err(e) => {
+            eprintln!("adamite: can't run flatpak: {e}");
+            ExitCode::FAILURE
         }
     }
 }

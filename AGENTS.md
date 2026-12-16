@@ -11,6 +11,7 @@ The first feature is Hyprland plugin support. The host `hyprpm` manages and load
 ```
 adamite check hyprpm   # read-only; prints ok/FAIL with the exact fix, exits 1 on any failure
 adamite setup hyprpm   # creates and fixes what check reports, with the user confirming each change
+adamite install bazaar # installs or updates the Bazaar app store from Flathub, system-wide
 ```
 
 ## Layout
