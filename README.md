@@ -1,9 +1,9 @@
 # adamite-keyboard
 
-[Adamite](https://github.com/lutvzn/adamite)'s touch keyboard, which a game controller can also type on. It's two things:
+[Adamite](https://github.com/AdamiteLinux/adamite)'s touch keyboard, which a game controller can also type on. It's two things:
 
 - **A program**, `adamite-keyboard`, for any desktop with layer-shell and virtual-keyboard: niri, Hyprland, Sway and labwc. KDE and GNOME have neither and bring their own keyboard.
-- **A Rust library** for GTK 4 programs that show the keyboard inside their own window: [adamite-greeter](https://github.com/lutvzn/adamite-greeter) and [adamite-installer](https://github.com/lutvzn/adamite-installer).
+- **A Rust library** for GTK 4 programs that show the keyboard inside their own window: [adamite-greeter](https://github.com/AdamiteLinux/adamite-greeter) and [adamite-installer](https://github.com/AdamiteLinux/adamite-installer).
 
 ## The program
 
@@ -32,7 +32,7 @@ Mod+Shift+T { spawn "adamite-keyboard"; }
 ## The library
 
 ```toml
-adamite-keyboard = { git = "https://github.com/lutvzn/adamite-keyboard", tag = "v0.1.0" }
+adamite-keyboard = { git = "https://github.com/AdamiteLinux/adamite-keyboard", tag = "v0.1.0" }
 ```
 
 `keyboard::new` returns the keyboard and a function that takes the buttons of a controller. The program does the typing, loads `keyboard::STYLE`, and sets the height and text size from `keyboard::height` and `keyboard::size`. `gamepad::watch` reads the controllers.
@@ -40,7 +40,7 @@ adamite-keyboard = { git = "https://github.com/lutvzn/adamite-keyboard", tag = "
 A program that uses it can be built with a changed copy, without publishing it first:
 
 ```sh
-cargo build --config 'patch."https://github.com/lutvzn/adamite-keyboard".adamite-keyboard.path="../adamite-keyboard"'
+cargo build --config 'patch."https://github.com/AdamiteLinux/adamite-keyboard".adamite-keyboard.path="../adamite-keyboard"'
 ```
 
 After a change here, tag a new version, then change the tag in the greeter and the installer.
