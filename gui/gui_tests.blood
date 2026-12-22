@@ -1,0 +1,43 @@
+namespace adamite.gui
+
+@derive(Copy) struct Seen { setup: bool = false, bazaar: bool = false, wm: bool = false }
+
+fn draw_wm(_s: Seen, mut v: ui.View<Msg>) {
+    let rows: Vec<adamite.Row> = [adamite.Row { name: "Space", ok: false, detail: "no 'fedora' Space" }]
+    draw(State { page: .Wm, bazaar: false, rows: move rows, cli: "adamite", note: "" }, mut v)
+}
+
+fn draw_apps(_s: Seen, mut v: ui.View<Msg>) {
+    draw(State { page: .Apps, bazaar: false, rows: [], cli: "adamite", note: "" }, mut v)
+}
+
+fn remember(mut s: Seen, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match msg {
+        .Setup => s.setup = true
+        .Bazaar => s.bazaar = true
+        .Show(page) => s.wm = page == .Wm
+        .Refresh => {}
+    }
+    move cmds
+}
+
+test "the sidebar opens the window manager page, where Set up works" {
+    let s = Seen {}
+    let w = ui.Scene.open<Msg>(128, 780.0, 640.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_wm)
+    let root = ui.key("root")
+    w.input_with(mut s, .Activate { id: root.child("nav").child("wm") }, draw_wm, remember)
+    w.input_with(mut s, .Activate { id: root.child("page").child("actions").child("setup") }, draw_wm, remember)
+    assert s.wm && s.setup
+}
+
+test "the apps page installs Bazaar" {
+    let s = Seen {}
+    let w = ui.Scene.open<Msg>(128, 780.0, 640.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_apps)
+    let install = ui.key("root").child("page").child("list").child("bazaar").child("install")
+    w.input_with(mut s, .Activate { id: install }, draw_apps, remember)
+    assert s.bazaar
+}

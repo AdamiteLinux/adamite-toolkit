@@ -1,0 +1,161 @@
+/// The settings window: a sidebar of pages. Commands that change things open in a terminal,
+/// where their wizards and password prompts work.
+namespace adamite.gui
+
+@derive(Copy, Eq) pub enum Page { Apps, Wm }
+
+@derive(Copy, Eq) pub enum Msg { Show(Page), Refresh, Setup, Bazaar }
+
+pub struct State {
+    page: Page
+    bazaar: bool
+    rows: Vec<adamite.Row>
+    cli: str
+    note: str
+}
+
+/// Styles shared by the pages.
+@derive(Copy) struct Look {
+    title: ui.StyleId
+    muted: ui.StyleId
+    good: ui.StyleId
+    bad: ui.StyleId
+    card: ui.StyleId
+}
+
+pub fn draw(s: State, mut v: ui.View<Msg>) {
+    let t = ui.Theme.dark()
+    let root = v.style(ui.Style { bg: .Some(t.bg) })
+    let side = v.style(ui.Style { bg: .Some(t.surface), pad: ui.Insets.all(12.0) })
+    let main = v.style(ui.Style { pad: ui.Insets.all(24.0) })
+    let look = Look {
+        title: v.style(ui.Style { font: ui.Font.sized(20.0, ui.FACE_SEMIBOLD) })
+        muted: v.style(ui.Style { color: .Some(t.muted) })
+        good: v.style(ui.Style { color: .Some(ui.Color.from_rgb(0x5FD38D, 1.0)) })
+        bad: v.style(ui.Style { color: .Some(ui.Color.from_rgb(0xFF6B6B, 1.0)) })
+        card: v.style(ui.Style { radius: 12.0, bg: .Some(t.surface), pad: ui.Insets.all(14.0) })
+    }
+    v.row("root", ui.Box { h: .Fill, style: root }) { mut v =>
+        v.col("nav", ui.Box { w: .Fixed(190.0), h: .Fill, gap: 6.0, style: side }) { mut v =>
+            nav(mut v, "apps", "Apps", .Apps, s.page)
+            nav(mut v, "wm", "Window manager", .Wm, s.page)
+        }
+        v.col("page", ui.Box { h: .Fill, gap: 16.0, style: main }) { mut v =>
+            match s.page {
+                .Apps => apps_page(s, mut v, look)
+                .Wm => wm_page(s, mut v, look)
+            }
+            if !s.note.is_empty() { v.text("note", s.note, look.muted) }
+        }
+    }
+}
+
+priv fn nav(mut v: ui.View<Msg>, key: str, label: str, page: Page, current: Page) {
+    let style = ui.kit.ButtonStyle { kind: if page == current { .Primary } else { .Secondary }, fill: true }
+    ui.kit.button(mut v, key, label, style, .Dark, .Show(page))
+}
+
+priv fn apps_page(s: State, mut v: ui.View<Msg>, look: Look) {
+    v.text("title", "Apps", look.title)
+    v.scroll("list", ui.Box { h: .Fill, gap: 8.0 }) { mut v =>
+        v.row("bazaar", ui.Box { style: look.card, gap: 12.0, align: .Center }) { mut v =>
+            v.col("about", ui.Box { gap: 4.0 }) { mut v =>
+                v.label("Bazaar")
+                v.text("what", "App store for Flathub, installed for every user", look.muted)
+                if s.bazaar { v.text("state", "Installed", look.good) }
+            }
+            let label = if s.bazaar { "Update" } else { "Install" }
+            ui.kit.button(mut v, "install", label, ui.kit.ButtonStyle { kind: .Primary }, .Dark, .Bazaar)
+        }
+    }
+    v.row("actions", ui.Box { gap: 8.0 }) { mut v =>
+        ui.kit.button(mut v, "refresh", "Refresh", ui.kit.ButtonStyle { kind: .Secondary }, .Dark, .Refresh)
+    }
+}
+
+priv fn wm_page(s: State, mut v: ui.View<Msg>, look: Look) {
+    v.text("title", "Window manager", look.title)
+    v.text("section", "Hyprland plugins", look.muted)
+    v.scroll("checks", ui.Box { h: .Fill, gap: 8.0 }) { mut v =>
+        for i in 0..s.rows.len() {
+            v.col_ix(i, ui.Box { style: look.card, gap: 4.0 }) { mut v =>
+                let mark = if s.rows[i].ok { "OK" } else { "FAIL" }
+                v.text("name", "$mark  ${s.rows[i].name}", if s.rows[i].ok { look.good } else { look.bad })
+                v.text("detail", s.rows[i].detail, look.muted)
+            }
+        }
+    }
+    v.row("actions", ui.Box { gap: 8.0 }) { mut v =>
+        ui.kit.button(mut v, "refresh", "Check again", ui.kit.ButtonStyle { kind: .Secondary }, .Dark, .Refresh)
+        ui.kit.button(mut v, "setup", "Set up", ui.kit.ButtonStyle { kind: .Primary }, .Dark, .Setup)
+    }
+}
+
+priv fn on(mut s: State, move msg: Msg) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    // shortcut: the window stops redrawing while the checks run, move them to a task if
+    // entering the Space gets slow enough to notice
+    match msg {
+        .Show(page) => {
+            s.page = page
+            s.note = ""
+            // The checks enter the Space, so they wait until their page is first opened.
+            if page == .Wm && s.rows.is_empty() { s.rows = adamite.checks() }
+        }
+        .Refresh => {
+            if s.page == .Wm { s.rows = adamite.checks() } else { s.bazaar = adamite.bazaar_installed() }
+            s.note = ""
+        }
+        .Setup => s.note = open_terminal([s.cli.clone(), "setup", "hyprpm"])
+        .Bazaar => s.note = open_terminal([s.cli.clone(), "install", "bazaar"])
+    }
+}
+
+/// Starts `argv` in a terminal that outlives this window, and returns what to tell the user.
+priv fn open_terminal(argv: [str]) -> str needs { std.sys.Process } {
+    // shortcut: Adamite ships foot, read the user's preferred terminal if that stops being true
+    let cmd = std.sys.command("foot")
+    std.sys.arg(mut cmd, "--hold")
+    for a in argv { std.sys.arg(mut cmd, a) }
+    try {
+        let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions {
+            stdin: .Null,
+            stdout: .Null,
+            stderr: .Null,
+            own_group: true,
+            reset_sigpipe: true,
+            detached: true,
+        })?
+        match move child.detach() {
+            .Ok(_) => "Follow along in the terminal, then refresh this page."
+            .Err(failed) => {
+                let std.sys.IoDetachError { child, error } = move failed
+                child.abort()
+                "Could not leave the terminal running on its own: ${error}"
+            }
+        }
+    } catch {
+        e => "Could not open foot: ${e}"
+    }
+}
+
+/// The CLI installed next to this program.
+priv fn cli_path() -> str needs { std.sys.Process } {
+    try {
+        std.path.join(std.path.parent(std.sys.Process.self_path()?)?, "adamite")
+    } catch {
+        // Fall back to PATH.
+        std.sys.IoError { .. } => "adamite"
+        NotFound => "adamite"
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let state = State { page: .Apps, bazaar: adamite.bazaar_installed(), rows: [], cli: cli_path(), note: "" }
+    let code = provide { ui.WindowHost } {
+        ui.app.run("Adamite Toolkit", 780.0, 640.0, move state, draw, { (mut s: State, move msg: Msg, mut _cmds: ui.Cmds<Msg>) -> () => on(mut s, move msg) })
+    }
+    if code != 0 {
+        std.sys.Stdio.eprintln("adamite-gui: could not open a window")
+    }
+    code
+}

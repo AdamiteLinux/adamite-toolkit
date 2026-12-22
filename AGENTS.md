@@ -4,7 +4,7 @@ Notes for agents continuing work on adamite-toolkit. Read `HANDOFF.md` for the o
 
 ## What this is
 
-A CLI for the Adamite distro, written in [Blood](https://github.com/anomalyco/blood), (bootc, Fedora 45 based). A GUI comes later. The binary and the Blood package are both `adamite`. v0.1.0 was written in Rust.
+A CLI for the Adamite distro, written in [Blood](https://github.com/anomalyco/blood), (bootc, Fedora 45 based). `adamite-gui` is a small window over the same checks. The binary and the Blood package are both `adamite`. v0.1.0 was written in Rust.
 
 The first feature is Hyprland plugin support. The host `hyprpm` manages and loads plugins, and the compiling happens in the user's `fedora` Space (anatase `spaces`), so the host needs no compiler.
 
@@ -16,8 +16,9 @@ adamite install bazaar # installs or updates the Bazaar app store from Flathub, 
 
 ## Layout
 
-- `src/main.blood` holds all the code; `src/main_tests.blood` the tests.
-- `package.blood` is the manifest. Only the Blood standard library is used. Arguments are matched by hand, since there are only three subcommands.
+- `src/main.blood` holds all the CLI code; `src/main_tests.blood` its tests.
+- `gui/` is the window, a separate package so the CLI has no dependencies. It is a settings window with a sidebar: Apps (Bazaar) and Window manager (Hyprland plugin checks). A new feature is a `Page` variant plus its draw function. Commands that change things open in `foot`.
+- `package.blood` is the manifest. The CLI uses only the Blood standard library. Arguments are matched by hand, since there are only three subcommands.
 - The companion package work lives in `~/Projects/adamite-pkgs`, on branch `hyprpm-space-builds`:
   - `specs/hyprland/hyprland.spec` builds `hyprland`, `hyprpm` (host manager, no compiler) and `adamite-hyprland-plugin-sdk` (headers, `hyprland.pc`, `hyprland-version.json` and the toolchain, for the Space).
   - `specs/hyprland/hyprpm-packaged-headers.patch` (~740 lines) makes `hyprpm` build plugins in the Space. When you edit it, update its checksum in `specs/hyprland/sources`.
@@ -28,6 +29,9 @@ adamite install bazaar # installs or updates the Bazaar app store from Flathub, 
   `curl -fsSLO https://github.com/anomalyco/blood/raw/HEAD/tools/install/install.sh && sh install.sh --version 0.0.19` (installs to `~/.blood`)
 - Then: `blood test && blood check && blood lint && blood build adamite.main -o ./adamite`
 - `blood lint` warns `empty_catch_swallow` where errors are ignored on purpose.
+- The window: `tools/build-gui.sh`, which builds inside a clone of Blood (in `target/blood`). Adding `ui` as an ordinary dependency does not work: Blood 0.0.19 compiles external C code without inline assembly, which `ui` needs on Linux.
+  It needs `git`, Clang 19+, the Wayland, XCB, xkbcommon, FreeType, HarfBuzz, Fontconfig and D-Bus devel packages, and wgpu-native v29.0.1.1 headers in `/usr/local/include/webgpu`. Put only `libwgpu_native.a` in `/usr/local/lib`, so it is linked statically and the host needs nothing new.
+  Install `adamite` and `adamite-gui` in the same folder.
 - Run the binary on the host: `./adamite check hyprpm`. It links only glibc.
 - Throwaway tests use `podman` with `registry.fedoraproject.org/fedora:45`. **Never mount `~/Projects` with `:Z`.** Relabeling hides the folder from the Space. Use `--security-opt label=disable`, and if it already happened, fix it with `restorecon -RF <path>`.
 - `hyprpm` refuses to run as root. Container tests need an ordinary user, plus a fake `spaces` and a fake Hyprland socket.

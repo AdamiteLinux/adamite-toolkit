@@ -46,6 +46,10 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.St
     }
 }
 
+pub fn bazaar_installed() -> bool needs { std.sys.Process } {
+    (try run(["flatpak", "info", BAZAAR])).is_ok()
+}
+
 /// Installs Bazaar from Flathub for every user, or updates it. Flatpak asks polkit, which lets
 /// administrators through without a password.
 priv fn install_bazaar() -> u8 needs { std.sys.Process, std.sys.Stdio } {
@@ -60,34 +64,62 @@ priv fn install_bazaar() -> u8 needs { std.sys.Process, std.sys.Stdio } {
     }
 }
 
+/// One line of `check`: what was looked at, and what was found or how to fix it.
+pub struct Row {
+    name: str
+    ok: bool
+    detail: str
+}
+
 /// Read-only: reports problems and the fix, never changes the host or the Space.
-priv fn check() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+pub fn checks() -> Vec<Row> needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let rows: Vec<Row> = []
     let host: Option<Hyprland> = try {
         let h = host_hyprland()?
-        say("ok    Host Hyprland: ${h.vr} ${h.arch} (built for Fedora ${h.fedora})")
+        rows.push(passed("Host Hyprland", "${h.vr} ${h.arch} (built for Fedora ${h.fedora})"))
         .Some(h)
     } catch {
         Failure { why } => {
-            say("FAIL  Host Hyprland: $why")
+            rows.push(failed("Host Hyprland", why))
             .None
         }
     }
     let info: Option<std.json.Value> = try {
         let v = space_info()?
-        say("ok    Space: '$SPACE' exists")
+        rows.push(passed("Space", "'$SPACE' exists"))
         .Some(v)
     } catch {
         Failure { why } => {
-            say("FAIL  Space: $why")
+            rows.push(failed("Space", why))
             .None
         }
     }
-    let .Some(h) = host else { return 1 }
-    let .Some(i) = info else { return 1 }
-    let release = try { report("Space release", release_check(i, h.fedora)?) } catch { Failure { why } => report_fail("Space release", why) }
-    let folder = try { report("Shared build folder", folder_check(i)?) } catch { Failure { why } => report_fail("Shared build folder", why) }
-    let sdk = try { report("Plugin SDK", sdk_check(h)?) } catch { Failure { why } => report_fail("Plugin SDK", why) }
-    if release && folder && sdk { 0 } else { 1 }
+    let .Some(h) = host else { return rows }
+    let .Some(i) = info else { return rows }
+    rows.push(try { passed("Space release", release_check(i, h.fedora)?) } catch { Failure { why } => failed("Space release", why) })
+    rows.push(try { passed("Shared build folder", folder_check(i)?) } catch { Failure { why } => failed("Shared build folder", why) })
+    rows.push(try { passed("Plugin SDK", sdk_check(h)?) } catch { Failure { why } => failed("Plugin SDK", why) })
+    rows
+}
+
+priv fn passed(name: str, detail: str) -> Row {
+    Row { name: name.clone(), ok: true, detail: detail.clone() }
+}
+
+priv fn failed(name: str, detail: str) -> Row {
+    Row { name: name.clone(), ok: false, detail: detail.clone() }
+}
+
+priv fn check() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let code: u8 = 0
+    for row in checks() {
+        if !report_row(row) { code = 1 }
+    }
+    code
+}
+
+priv fn report_row(row: Row) -> bool needs { std.sys.Stdio } {
+    if row.ok { report(row.name, row.detail) } else { report_fail(row.name, row.detail) }
 }
 
 /// Fixes what `check` reports, one step at a time. Every change goes through an

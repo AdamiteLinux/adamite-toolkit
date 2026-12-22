@@ -1,0 +1,10 @@
+/// The window. Built by tools/build-gui.sh inside a Blood checkout, not from this folder.
+Package {
+    name: "adamite-gui"
+    entry: "adamite.gui.main"
+    deps: [
+        Dep { name: "adamite" },
+        Dep { name: "ui", allow_ffi: true },
+        Dep { name: "ui.app", allow_ffi: true },
+    ]
+}
