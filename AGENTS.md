@@ -4,7 +4,7 @@ Notes for agents continuing work on adamite-toolkit. Read `HANDOFF.md` for the o
 
 ## What this is
 
-A Rust CLI for the Adamite distro (bootc, Fedora 45 based). A GUI comes later. The binary is `adamite`; the Cargo package is `adamite-toolkit`.
+A CLI for the Adamite distro, written in [Blood](https://github.com/anomalyco/blood), (bootc, Fedora 45 based). A GUI comes later. The binary and the Blood package are both `adamite`. v0.1.0 was written in Rust.
 
 The first feature is Hyprland plugin support. The host `hyprpm` manages and loads plugins, and the compiling happens in the user's `fedora` Space (anatase `spaces`), so the host needs no compiler.
 
@@ -16,17 +16,19 @@ adamite install bazaar # installs or updates the Bazaar app store from Flathub, 
 
 ## Layout
 
-- `src/main.rs` holds all the code, including the unit tests.
-- `serde_json` is the only dependency. Arguments are matched by hand, since there are only two subcommands.
+- `src/main.blood` holds all the code; `src/main_tests.blood` the tests.
+- `package.blood` is the manifest. Only the Blood standard library is used. Arguments are matched by hand, since there are only three subcommands.
 - The companion package work lives in `~/Projects/adamite-pkgs`, on branch `hyprpm-space-builds`:
   - `specs/hyprland/hyprland.spec` builds `hyprland`, `hyprpm` (host manager, no compiler) and `adamite-hyprland-plugin-sdk` (headers, `hyprland.pc`, `hyprland-version.json` and the toolchain, for the Space).
   - `specs/hyprland/hyprpm-packaged-headers.patch` (~740 lines) makes `hyprpm` build plugins in the Space. When you edit it, update its checksum in `specs/hyprland/sources`.
 
 ## Building and testing
 
-- The host has no Rust. Build inside the Space, where `~/Projects` is shared:
-  `spaces enter fedora -- sh -c 'cd ~/Projects/adamite-toolkit && cargo build && cargo test && cargo clippy'`
-- Run the binary on the host: `./target/debug/adamite check hyprpm`.
+- The host has no Blood or Clang. Build in the Space or a container that has `clang` (16+). Blood is pre-alpha with no backward compatibility, so install the version this code was written for:
+  `curl -fsSLO https://github.com/anomalyco/blood/raw/HEAD/tools/install/install.sh && sh install.sh --version 0.0.19` (installs to `~/.blood`)
+- Then: `blood test && blood check && blood lint && blood build adamite.main -o ./adamite`
+- `blood lint` warns `empty_catch_swallow` where errors are ignored on purpose.
+- Run the binary on the host: `./adamite check hyprpm`. It links only glibc.
 - Throwaway tests use `podman` with `registry.fedoraproject.org/fedora:45`. **Never mount `~/Projects` with `:Z`.** Relabeling hides the folder from the Space. Use `--security-opt label=disable`, and if it already happened, fix it with `restorecon -RF <path>`.
 - `hyprpm` refuses to run as root. Container tests need an ordinary user, plus a fake `spaces` and a fake Hyprland socket.
 - Anything that needs root or a polkit prompt (`spaces delete`, `spaces enter --root`, `sudo`) fails without a tty. Give the user the command to run instead.
@@ -55,7 +57,7 @@ The checks, in order:
 
 ## Current state (2026-12-10)
 
-- Toolkit: on GitHub at `lutvzn/adamite-toolkit` (public, AGPL-3.0-only), released as v0.1.0 with a vendor tarball, and packaged as `adamite-toolkit` in `adamite-pkgs` `master` (2026-12-16). Not in the Adamite image yet. 5 unit tests pass and clippy is clean.
+- Toolkit: on GitHub at `lutvzn/adamite-toolkit` (public, AGPL-3.0-only), released as v0.1.0 with a vendor tarball, and packaged as `adamite-toolkit` in `adamite-pkgs` `master` (2026-12-16). Not in the Adamite image yet. The released and packaged v0.1.0 is the Rust version. The Blood port (2026-12-22) is not released: `adamite-pkgs` still builds with cargo and needs a new spec that has a Blood compiler at build time. 6 tests pass.
 - `adamite-pkgs`: two commits on `hyprpm-space-builds`; `master` is unchanged and nothing is pushed. Check whether pushing triggers RPM publishing before you push.
 - Built RPMs are in `adamite-pkgs/out/built/` (`0.57.2-2`). They predate the `adamite check hyprpm` hint rename, so rebuild before you use them.
 - The SDK is not published to `pkgs.adamite.org`, so `setup`'s install step reports "No match". For local testing, install the RPM by hand: `spaces enter --root fedora -- dnf install --setopt=install_weak_deps=False ~/Projects/adamite-pkgs/out/built/adamite-hyprland-plugin-sdk-*.rpm`

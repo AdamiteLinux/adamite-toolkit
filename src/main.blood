@@ -1,0 +1,428 @@
+namespace adamite
+
+const SPACE: str = "fedora"
+const BAZAAR: str = "io.github.kolunmi.Bazaar"
+const SDK: str = "adamite-hyprland-plugin-sdk"
+const SDK_IDENTITY: str = "/usr/share/adamite-hyprland-plugin-sdk/hyprland-version.json"
+// shortcut: placeholder folder name, rename once the Space build backend settles on one
+const BUILD_DIR: str = "HyprpmBuilds"
+const INFO: str = "/var/lib/spaces/fedora/info.json"
+// The signed Adamite package repo the SDK comes from (same as adamite-pkgs/lutvzn-packages.repo).
+const REPO_FILE: str = "/etc/yum.repos.d/lutvzn-packages.repo"
+const REPO: str = """
+[lutvzn-packages]
+name=lutvzn packages
+baseurl=https://pkgs.adamite.org/fedora/$$releasever/$$basearch/
+enabled=1
+gpgcheck=1
+repo_gpgcheck=1
+gpgkey=https://pkgs.adamite.org/RPM-GPG-KEY-lutvzn-packages
+
+"""
+
+/// Why a step failed, as the line shown to the user.
+pub struct Failure {
+    why: str
+}
+
+/// What the host's Hyprland RPM says.
+pub struct Hyprland {
+    vr: str
+    arch: str
+    fedora: str
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let args = std.os.args()
+    if args.len() == 2 && args[0] == "check" && args[1] == "hyprpm" {
+        check()
+    } else if args.len() == 2 && args[0] == "setup" && args[1] == "hyprpm" {
+        if setup() { 0 } else { 1 }
+    } else if args.len() == 2 && args[0] == "install" && args[1] == "bazaar" {
+        install_bazaar()
+    } else {
+        std.sys.Stdio.eprintln("usage: adamite check hyprpm\n       adamite setup hyprpm\n       adamite install bazaar")
+        2
+    }
+}
+
+/// Installs Bazaar from Flathub for every user, or updates it. Flatpak asks polkit, which lets
+/// administrators through without a password.
+priv fn install_bazaar() -> u8 needs { std.sys.Process, std.sys.Stdio } {
+    try {
+        let status = spawn_inherit(["flatpak", "install", "--system", "-y", "--or-update", "flathub", BAZAAR])?
+        if status is .Code { code: 0 } { 0 } else { 1 }
+    } catch {
+        e => {
+            std.sys.Stdio.eprintln("adamite: can't run flatpak: ${e}")
+            1
+        }
+    }
+}
+
+/// Read-only: reports problems and the fix, never changes the host or the Space.
+priv fn check() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let host: Option<Hyprland> = try {
+        let h = host_hyprland()?
+        say("ok    Host Hyprland: ${h.vr} ${h.arch} (built for Fedora ${h.fedora})")
+        .Some(h)
+    } catch {
+        Failure { why } => {
+            say("FAIL  Host Hyprland: $why")
+            .None
+        }
+    }
+    let info: Option<std.json.Value> = try {
+        let v = space_info()?
+        say("ok    Space: '$SPACE' exists")
+        .Some(v)
+    } catch {
+        Failure { why } => {
+            say("FAIL  Space: $why")
+            .None
+        }
+    }
+    let .Some(h) = host else { return 1 }
+    let .Some(i) = info else { return 1 }
+    let release = try { report("Space release", release_check(i, h.fedora)?) } catch { Failure { why } => report_fail("Space release", why) }
+    let folder = try { report("Shared build folder", folder_check(i)?) } catch { Failure { why } => report_fail("Shared build folder", why) }
+    let sdk = try { report("Plugin SDK", sdk_check(h)?) } catch { Failure { why } => report_fail("Plugin SDK", why) }
+    if release && folder && sdk { 0 } else { 1 }
+}
+
+/// Fixes what `check` reports, one step at a time. Every change goes through an
+/// interactive spaces wizard or dnf prompt, so the user sees and confirms it.
+priv fn setup() -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    // `step` names what is running, for the FAIL line.
+    let step = "Host Hyprland"
+    try {
+        setup_steps(mut step)?
+        true
+    } catch {
+        Failure { why } => report_fail(step, why)
+    }
+}
+
+priv fn setup_steps(mut step: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Failure } {
+    let host = host_hyprland()?
+    say("ok    Host Hyprland: ${host.vr} ${host.arch} (built for Fedora ${host.fedora})")
+
+    // Create the folder first so the spaces wizards offer it for sharing.
+    step = "Build folder"
+    let dir = build_dir()?
+    try {
+        std.sys.Fs.make_dir_all(dir)?
+    } catch {
+        e => fail Failure { why: "${e}" }
+    }
+    say("ok    Build folder: ~/$BUILD_DIR")
+
+    step = "Create Space"
+    if !exists(INFO) {
+        say("\nNo '$SPACE' Space yet. Opening `spaces create $SPACE`:\n  - choose Fedora ${host.fedora}\n  - under home folders, share $BUILD_DIR\n")
+        interactive(["spaces", "create", SPACE, "--no-enable"])?
+        say("ok    Create Space: done")
+    }
+    step = "Space"
+    let info = space_info()?
+    say("ok    Space: '$SPACE' exists")
+    step = "Space release"
+    say("ok    Space release: ${release_check(info, host.fedora)?}")
+
+    if !shared_in_info(info, uid()) {
+        step = "Configure Space"
+        say("\n~/$BUILD_DIR is not shared with the Space. Opening `spaces configure $SPACE`:\n  - under home folders, share $BUILD_DIR\n")
+        interactive(["spaces", "configure", SPACE])?
+        say("ok    Configure Space: done")
+        step = "Space"
+        info = space_info()?
+    }
+    step = "Shared build folder"
+    say("ok    Shared build folder: ${folder_check(info)?}")
+
+    step = "Plugin SDK"
+    if (try sdk_check(host)).is_err() {
+        let pkg = "$SDK-${host.vr}"
+        say("\nInstalling $pkg in the Space as root (asks for your password, then dnf asks to confirm):\n")
+        let script = r#"set -e; [ -f "$1" ] || printf '%s' "$2" > "$1"; dnf install --setopt=install_weak_deps=False "$3""#
+        // `spaces enter` always exits 0; the sdk_check below is what tells whether it worked.
+        try {
+            interactive(["spaces", "enter", "--root", SPACE, "--", "sh", "-c", script, "sh", REPO_FILE, REPO, pkg])?
+        } catch {
+            Failure { .. } => ()
+        }
+    }
+    say("ok    Plugin SDK: ${sdk_check(host)?}")
+
+    say("\nhyprpm is set up. Add plugins with `hyprpm add <repo>`, or rebuild with `hyprpm update`.")
+}
+
+priv fn say(line: str) needs { std.sys.Stdio } {
+    try {
+        std.sys.Stdio.write_out("$line\n")?
+    } catch {
+        // A closed stdout must not stop the checks; the exit status still reports them.
+        std.sys.IoError { .. } => ()
+    }
+}
+
+priv fn report(name: str, value: str) -> bool needs { std.sys.Stdio } {
+    say("ok    $name: $value")
+    true
+}
+
+priv fn report_fail(name: str, why: str) -> bool needs { std.sys.Stdio } {
+    say("FAIL  $name: $why")
+    false
+}
+
+priv fn host_hyprland() -> Hyprland needs { std.sys.Process } fails { Failure } {
+    let out = try {
+        run(["rpm", "-q", "--qf", "%{VERSION}-%{RELEASE} %{ARCH}", "hyprland"])?
+    } catch {
+        Failure { why } => fail Failure { why: "Hyprland RPM not found: $why" }
+    }
+    let parts = out.split(" ")
+    if parts.len() < 2 { fail Failure { why: "unexpected rpm output: $out" } }
+    let .Some(fedora) = fedora_of(parts[0]) else {
+        fail Failure { why: "no .fcNN tag in Hyprland release ${parts[0]}" }
+    }
+    Hyprland { vr: parts[0].clone(), arch: parts[1].clone(), fedora }
+}
+
+/// "0.57.2-1.fc45" -> "45"
+priv fn fedora_of(vr: str) -> Option<str> {
+    let parts = vr.split(".fc")
+    if parts.len() < 2 { return .None }
+    let after = parts[parts.len() - 1].clone()
+    let n: u64 = 0
+    while n < after.len() && after.byte(n) >= '0' && after.byte(n) <= '9' { n += 1 }
+    if n == 0 { .None } else { .Some(after[0..n].clone()) }
+}
+
+// Read the state file spaces itself uses; `spaces enter` would create a missing Space.
+priv fn space_info() -> std.json.Value needs { std.sys.Fs } fails { Failure } {
+    let text = try {
+        std.sys.Fs.read_text(INFO)?
+    } catch {
+        std.sys.IoError { kind, .. } => {
+            if kind is .NotFound {
+                fail Failure { why: "no '$SPACE' Space. Run `adamite setup hyprpm` to create and set it up" }
+            }
+            fail Failure { why: "cannot read $INFO: ${kind}" }
+        }
+        std.Malformed { .. } => fail Failure { why: "invalid $INFO: not UTF-8" }
+    }
+    let info = try { parse_json(text)? } catch { Failure { why } => fail Failure { why: "invalid $INFO: $why" } }
+    if (str_at(info, ["distribution", "id"]) ?? "") != "fedora" {
+        fail Failure { why: "'$SPACE' Space is not a Fedora Space" }
+    }
+    info
+}
+
+priv fn parse_json(text: str) -> std.json.Value fails { Failure } {
+    try {
+        std.json.decode_value_bytes(std.bytes.of_str(text).view_of(), std.json.MAX_DEPTH)?
+    } catch {
+        std.json.Bad { .. } => fail Failure { why: "invalid JSON" }
+    }
+}
+
+/// The string at `path`, if every step is there.
+priv fn str_at(v: std.json.Value, path: [str]) -> Option<str> {
+    let at = v.clone()
+    for key in path {
+        let next = try { at.get(key)? } catch { NotFound => return .None }
+        at = move next
+    }
+    if at is .Str { value } { .Some(value.clone()) } else { .None }
+}
+
+priv fn release_check(info: std.json.Value, want: str) -> str fails { Failure } {
+    let got = str_at(info, ["distribution", "version"])
+    if got is .Some(v) && v == want { return "Fedora $want" }
+    let found = got ?? "unknown"
+    fail Failure { why: "'$SPACE' Space is Fedora $found, but Hyprland is built for Fedora $want. Upgrade that Space or create a separate Fedora $want Space; this tool will not replace it" }
+}
+
+priv fn shared_in_info(info: std.json.Value, uid: str) -> bool {
+    try {
+        let home = info.get("permissions")?.get("users")?.get(uid)?.get("permissions")?.get("home")?
+        if home is .List { items } {
+            for i in 0..items.len() {
+                if items[i] is .Str { value } && value == BUILD_DIR { return true }
+            }
+        }
+        false
+    } catch {
+        NotFound => false
+    }
+}
+
+priv fn build_dir() -> str needs { std.sys.Env } fails { Failure } {
+    let .Some(home) = std.sys.Env.var("HOME") else { fail Failure { why: "HOME is not set" } }
+    std.path.join(home, BUILD_DIR)
+}
+
+/// The effective user id, as the key `info.json` uses; empty (matching no user) if unreadable.
+priv fn uid() -> str needs { std.sys.Fs } {
+    try {
+        effective_uid(std.sys.Fs.read_text("/proc/self/status")?)
+    } catch {
+        std.sys.IoError { .. } => ""
+        std.Malformed { .. } => ""
+    }
+}
+
+/// The second number of the "Uid:" line of /proc/PID/status (real, effective, saved, filesystem).
+priv fn effective_uid(status: str) -> str {
+    for line in status.lines() {
+        if line.starts_with("Uid:") {
+            let fields = line.split("\t")
+            if fields.len() > 2 { return fields[2].clone() }
+        }
+    }
+    ""
+}
+
+priv fn exists(path: str) -> bool needs { std.sys.Fs } {
+    try {
+        std.sys.Fs.exists(path)?
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+}
+
+priv fn folder_check(info: std.json.Value) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Failure } {
+    let dir = build_dir()?
+    let share_hint = "run `spaces configure $SPACE` and share $BUILD_DIR"
+    let is_dir = try {
+        std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(dir))?.kind is .Dir
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+    if !is_dir {
+        fail Failure { why: "~/$BUILD_DIR does not exist. Run `mkdir ~/$BUILD_DIR`, then $share_hint" }
+    }
+    if !shared_in_info(info, uid()) {
+        fail Failure { why: "~/$BUILD_DIR is not shared with the Space; $share_hint" }
+    }
+    // Prove it is the same folder on both sides: write here, look for it in the Space.
+    let probe = ".toolkit-probe-${std.sys.Process.pid()}"
+    let file = std.path.join(dir, probe)
+    try {
+        std.sys.write_text(file, "")?
+    } catch {
+        e => fail Failure { why: "~/$BUILD_DIR is not writable: ${e}" }
+    }
+    let seen = try space_run(["sh", "-c", r#"test -f "$HOME/$1/$2" && test -w "$HOME/$1""#, "sh", BUILD_DIR, probe])
+    try {
+        std.sys.Fs.remove(file)?
+    } catch {
+        std.sys.IoError { .. } => ()
+    }
+    match seen {
+        .Ok(_) => "~/$BUILD_DIR"
+        .Err(e) => fail Failure { why: "~/$BUILD_DIR is not visible or writable inside the Space (${e.why}); $share_hint" }
+    }
+}
+
+priv fn sdk_check(host: Hyprland) -> str needs { std.sys.Process } fails { Failure } {
+    let install = "install it with `spaces enter --root $SPACE -- dnf install $SDK-${host.vr}` (needs the signed Adamite repo in the Space)"
+    let got = try {
+        space_run(["rpm", "-q", "--qf", "%{VERSION}-%{RELEASE} %{ARCH}", SDK])?
+    } catch {
+        Failure { .. } => fail Failure { why: "$SDK is not installed in the Space; $install" }
+    }
+    // Only the ABI decides whether plugins load; a rebuild with a new release but the same ABI is fine.
+    if !got.ends_with(" ${host.arch}") {
+        fail Failure { why: "found $SDK $got, need ${host.arch}; $install" }
+    }
+    let identity = space_run(["cat", SDK_IDENTITY])?
+    let sdk_abi = try {
+        abi_hash(identity)?
+    } catch {
+        Failure { why } => fail Failure { why: "$SDK identity file $SDK_IDENTITY: $why; reinstall $SDK" }
+    }
+    let version = run(["Hyprland", "--version-json"])?
+    let host_abi = try {
+        abi_hash(version)?
+    } catch {
+        Failure { why } => fail Failure { why: "installed Hyprland identity: $why" }
+    }
+    if sdk_abi != host_abi {
+        fail Failure { why: "$SDK $got was built with ABI $sdk_abi, but the installed Hyprland reports $host_abi; $install" }
+    }
+    "$got, same ABI as the installed Hyprland"
+}
+
+/// The "abiHash" field of `Hyprland --version-json`, which hyprpm uses for plugin ABI checks.
+priv fn abi_hash(json: str) -> str fails { Failure } {
+    let hash = str_at(parse_json(json)?, ["abiHash"]) ?? ""
+    if hash.is_empty() { fail Failure { why: "no abiHash" } }
+    hash
+}
+
+// `spaces enter` always exits 0, so the guest prints its real exit status as the last line.
+priv fn space_run(args: [str]) -> str needs { std.sys.Process } fails { Failure } {
+    let argv: Vec<str> = ["spaces", "enter", SPACE, "--", "sh", "-c", r#""$@"; s=$?; printf '\n%s\n' "$s""#, "sh"]
+    for a in args { argv.push(a.clone()) }
+    guest_status(run(argv.view_of())?)?
+}
+
+priv fn guest_status(out: str) -> str fails { Failure } {
+    let lines = out.split("\n")
+    let last = lines[lines.len() - 1].trim()
+    let body = out[0..out.len() - lines[lines.len() - 1].len()].trim()
+    let status = try {
+        std.num.parse_i64(last)?
+    } catch {
+        std.Malformed { .. } => fail Failure { why: "could not run the command in the Space: $out" }
+        std.Overflow { .. } => fail Failure { why: "could not run the command in the Space: $out" }
+    }
+    if status != 0 { fail Failure { why: body.clone() } }
+    body.clone()
+}
+
+/// Runs `argv` on the user's terminal, for wizards and password prompts.
+priv fn spawn_inherit(argv: [str]) -> std.sys.Exit needs { std.sys.Process } fails { std.sys.IoError } {
+    let raw: Vec<std.bytes.Bytes> = []
+    for a in argv {
+        let b = std.bytes.Bytes.new()
+        b.push_str(a)
+        raw.push(move b)
+    }
+    std.sys.run_raw_inherit(std.sys.RawCommand.new(move raw), std.sys.SpawnOptions {
+        stdin: .Inherit,
+        stdout: .Inherit,
+        stderr: .Inherit,
+        own_group: false,
+        reset_sigpipe: true,
+    })?
+}
+
+priv fn interactive(argv: [str]) needs { std.sys.Process } fails { Failure } {
+    let status = try {
+        spawn_inherit(argv)?
+    } catch {
+        e => fail Failure { why: "${argv[0]}: ${e}" }
+    }
+    if !(status is .Code { code: 0 }) { fail Failure { why: "${argv[0]} ${status}" } }
+}
+
+/// Runs `argv` with its output captured, and returns its trimmed stdout.
+priv fn run(argv: [str]) -> str needs { std.sys.Process } fails { Failure } {
+    let cmd = std.sys.command(argv[0])
+    for i in 1..argv.len() { std.sys.arg(mut cmd, argv[i]) }
+    let out = try {
+        std.sys.Process.run_status(cmd)?
+    } catch {
+        e => fail Failure { why: "${argv[0]}: ${e}" }
+    }
+    let stdout = out.stdout.trim()
+    if !(out.status is .Code { code: 0 }) {
+        let both = "$stdout ${out.stderr.trim()}"
+        fail Failure { why: both.trim().clone() }
+    }
+    stdout.clone()
+}

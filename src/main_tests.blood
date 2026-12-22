@@ -1,0 +1,41 @@
+namespace adamite
+
+test "fedora tag" {
+    assert (fedora_of("0.57.2-1.fc45") ?? "") == "45"
+    assert (fedora_of("0.0.0+git.325-1.fc45.ludos") ?? "") == "45"
+    assert fedora_of("0.57.2-1.el9").is_none()
+}
+
+test "release" {
+    let info = parse_json(r#"{"distribution": {"id": "fedora", "version": "44"}}"#)?
+    let empty = parse_json("{}")?
+    assert (try release_check(info, "45")).is_err()
+    assert (try release_check(info, "44")).is_ok()
+    assert (try release_check(empty, "45")).is_err()
+}
+
+test "guest exit status" {
+    assert guest_status("0.57.2-1.fc45 x86_64\n0")? == "0.57.2-1.fc45 x86_64"
+    assert guest_status("0")? == ""
+    let why = try { guest_status("package x is not installed\n\n1")? } catch { Failure { why } => why.clone() }
+    assert why == "package x is not installed"
+    assert (try guest_status("")).is_err()
+}
+
+test "abi" {
+    assert abi_hash(r#"{"commit":"x","abiHash":"x_aq_0.15"}"#)? == "x_aq_0.15"
+    assert (try abi_hash(r#"{"abiHash":""}"#)).is_err()
+    assert (try abi_hash("not json")).is_err()
+}
+
+test "shared folder" {
+    let info = parse_json(r#"{"permissions": {"users": {"5997": {"permissions": {"home": ["Projects", "HyprpmBuilds"]}}}}}"#)?
+    assert shared_in_info(info, "5997")
+    assert !shared_in_info(info, "1000")
+    assert !shared_in_info(parse_json("{}")?, "5997")
+}
+
+test "effective uid" {
+    assert effective_uid("Name:\tx\nUid:\t1000\t5997\t1000\t1000\n") == "5997"
+    assert effective_uid("") == ""
+}
