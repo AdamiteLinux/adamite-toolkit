@@ -1,0 +1,100 @@
+/// Agent Nap: locked, screens off and sleep blocked, so that coding agents keep working.
+namespace adamite
+
+const NAP: str = "adamite-nap.service"
+const LOW_BATTERY: u64 = 10
+/// How `nap run` tells `AFTER_NAP` to suspend. The nap's own block on sleep ends only once it exits.
+const SUSPEND: u8 = 10
+const POWER_SUPPLIES: str = "/sys/class/power_supply"
+
+// Lets USB keyboards and mice sleep, so the processor can too. Part of the image; "-" since the nap
+// works without it, only with more battery use.
+const BEFORE_NAP: str = "ExecStartPre=-/usr/bin/systemctl --no-ask-password start adamite-nap-usb.service"
+// swayidle turns the screens back on at a key press; Hyprland does not do that by itself.
+const DURING_NAP: str = r#"swayidle -w timeout 10 "noctalia msg dpms-off" resume "noctalia msg dpms-on" & exec adamite nap run"#
+// Runs however the nap ends, even if it is killed.
+const AFTER_NAP: str = r#"ExecStopPost=/usr/bin/sh -c 'noctalia msg dpms-on; systemctl --no-ask-password stop adamite-nap-usb.service; if [ "$$EXIT_STATUS" = 10 ]; then systemctl suspend; fi'"#
+
+/// `adamite nap`: starts a nap in the background. It ends when the user unlocks the screen.
+priv fn nap() -> u8 needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    try {
+        if (try run(["systemctl", "--user", "is-active", "--quiet", NAP])).is_ok() {
+            fail Failure { why: "already napping. `adamite nap stop` ends it" }
+        }
+        if on_low_battery() { fail Failure { why: "the battery is at $LOW_BATTERY% or less. Plug in the charger first" } }
+        let _ = run(["noctalia", "msg", "session", "lock"])?
+        let waited: u64 = 0
+        while !locked()? {
+            if waited == 5 { fail Failure { why: "the screen did not lock" } }
+            std.time.sleep(std.time.seconds(1))
+            waited += 1
+        }
+        // A unit of its own, so that closing the terminal does not end the nap.
+        let _ = run([
+            "systemd-run", "--user", "--quiet", "--collect", "--unit=$NAP", "--property=SuccessExitStatus=$SUSPEND",
+            "--property=$BEFORE_NAP", "--property=$AFTER_NAP",
+            "systemd-inhibit", "--what=sleep:handle-lid-switch:handle-power-key", "--mode=block", "--who=Adamite", "--why=Agent Nap",
+            "sh", "-c", DURING_NAP,
+        ])?
+        say("Napping. The screens turn off after 10 seconds without input; unlock the screen to end the nap.")
+        0
+    } catch {
+        Failure { why } => {
+            std.sys.Stdio.eprintln("adamite: $why")
+            1
+        }
+    }
+}
+
+/// `adamite nap stop`: ends the nap and leaves the screen locked.
+priv fn stop_nap() -> u8 needs { std.sys.Process, std.sys.Stdio } {
+    try {
+        let _ = run(["systemctl", "--user", "stop", NAP])?
+        0
+    } catch {
+        Failure { why } => {
+            std.sys.Stdio.eprintln("adamite: $why")
+            1
+        }
+    }
+}
+
+/// `adamite nap run`, inside the nap's unit: waits until the user unlocks or the battery is low.
+priv fn run_nap() -> u8 needs { std.sys.Clock, std.sys.Fs, std.sys.Process } {
+    while true {
+        std.time.sleep(std.time.seconds(5))
+        if on_low_battery() { return SUSPEND }
+        // While Noctalia restarts there is no answer, which must not end the nap.
+        if !((try locked()).ok() ?? true) { return 0 }
+    }
+    0
+}
+
+priv fn locked() -> bool needs { std.sys.Process } fails { Failure } {
+    is_locked(run(["noctalia", "msg", "status"])?)?
+}
+
+/// Whether `noctalia msg status` says the screen is locked.
+priv fn is_locked(status: str) -> bool fails { Failure } {
+    let value = try { parse_json(status)?.get("locked")? } catch {
+        Failure { .. } => fail Failure { why: "can't read Noctalia's status: $status" }
+        NotFound => fail Failure { why: "Noctalia's status does not say whether the screen is locked" }
+    }
+    if value is .Bool { value: on } { on } else { fail Failure { why: "can't read Noctalia's status: $status" } }
+}
+
+priv fn on_low_battery() -> bool needs { std.sys.Fs } {
+    for entry in (try std.sys.Fs.list(POWER_SUPPLIES)).ok() ?? [] {
+        // Only the laptop's own: a wireless mouse has a battery here too.
+        if !entry.name.starts_with("BAT") { continue }
+        let dir = std.path.join(POWER_SUPPLIES, entry.name)
+        let status = (try std.sys.Fs.read_text(std.path.join(dir, "status"))).ok() ?? ""
+        let capacity = (try std.sys.Fs.read_text(std.path.join(dir, "capacity"))).ok() ?? ""
+        if is_low(status, capacity) { return true }
+    }
+    false
+}
+
+priv fn is_low(status: str, capacity: str) -> bool {
+    status.trim() == "Discharging" && ((try std.num.parse_u64(capacity.trim())).ok() ?? 100) <= LOW_BATTERY
+}
