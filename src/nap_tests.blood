@@ -1,0 +1,15 @@
+namespace adamite
+
+test "lock status" {
+    assert is_locked(r#"{"barVisible": true, "locked": true}"#)?
+    assert !is_locked(r#"{"locked": false}"#)?
+    assert (try is_locked(r#"{"barVisible": true}"#)).is_err()
+    assert (try is_locked("error: not running")).is_err()
+}
+
+test "low battery" {
+    assert is_low("Discharging\n", "10\n")
+    assert !is_low("Discharging\n", "11\n")
+    assert !is_low("Charging\n", "5\n")
+    assert !is_low("Discharging\n", "")
+}

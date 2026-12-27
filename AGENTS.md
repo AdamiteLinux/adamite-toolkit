@@ -12,11 +12,12 @@ The first feature is Hyprland plugin support. The host `hyprpm` manages and load
 adamite check hyprpm   # read-only; prints ok/FAIL with the exact fix, exits 1 on any failure
 adamite setup hyprpm   # creates and fixes what check reports, with the user confirming each change
 adamite install bazaar # installs or updates the Bazaar app store from Flathub, system-wide
+adamite nap [stop]     # Agent Nap: locked, screens off, sleep blocked, agents keep running
 ```
 
 ## Layout
 
-- `src/main.blood` holds all the CLI code; `src/main_tests.blood` its tests.
+- `src/main.blood` holds the CLI and the Hyprland plugin code; `src/nap.blood` Agent Nap. Tests are in the `_tests.blood` file next to each.
 - `gui/` is the window, a separate package so the CLI has no dependencies. It is a settings window with a sidebar: Apps (Bazaar) and Window manager (Hyprland plugin checks). A new feature is a `Page` variant plus its draw function. Commands that change things open in `foot`.
 - `package.blood` is the manifest. The CLI uses only the Blood standard library. Arguments are matched by hand, since there are only three subcommands.
 - The companion package work lives in `~/Projects/adamite-pkgs`, on branch `hyprpm-space-builds`:
@@ -26,7 +27,7 @@ adamite install bazaar # installs or updates the Bazaar app store from Flathub, 
 ## Building and testing
 
 - The host has no Blood or Clang. Build in the Space or a container that has `clang` (16+). Blood is pre-alpha with no backward compatibility, so install the version this code was written for:
-  `curl -fsSLO https://github.com/anomalyco/blood/raw/HEAD/tools/install/install.sh && sh install.sh --version 0.0.19` (installs to `~/.blood`)
+  `curl -fsSLO https://github.com/anomalyco/blood/raw/HEAD/tools/install/install.sh && sh install.sh --version 0.0.24` (installs to `~/.blood`)
 - Then: `blood test && blood check && blood lint && blood build adamite.main -o ./adamite`
 - `blood lint` warns `empty_catch_swallow` where errors are ignored on purpose.
 - The window: `tools/build-gui.sh`, which builds inside a clone of Blood (in `target/blood`). Adding `ui` as an ordinary dependency does not work: Blood 0.0.19 compiles external C code without inline assembly, which `ui` needs on Linux.
@@ -67,6 +68,16 @@ The checks, in order:
 - The SDK is not published to `pkgs.adamite.org`, so `setup`'s install step reports "No match". For local testing, install the RPM by hand: `spaces enter --root fedora -- dnf install --setopt=install_weak_deps=False ~/Projects/adamite-pkgs/out/built/adamite-hyprland-plugin-sdk-*.rpm`
 - The user's `fedora` Space was recreated: Fedora 45, only `Downloads` shared, no SDK, no cargo. `check` currently fails the shared folder and SDK checks.
 - Verified end to end on the old Space: all four `hyprwm/hyprland-plugins` built in the Space, and `enable`, `reload` and `disable` worked on the live compositor. Failure cases (ABI mismatch, missing SDK, missing Space, a failed build during `update`, recovery) passed in a container.
+
+## Agent Nap
+
+`src/nap.blood`. `adamite nap` locks through Noctalia, then starts `adamite-nap.service`, a transient user unit that holds the sleep block. `adamite nap run` inside it polls Noctalia every 5 seconds (it has no unlock event) and exits when the screen is unlocked.
+
+- **Cleanup is in the unit's `ExecStopPost`**, so it also runs if the nap is killed: monitors on, USB service stopped.
+- **`swayidle` turns the monitors off and on**, since Hyprland doesn't turn them on at a key press by default. It respects idle inhibitors, so Caffeine or a playing video keeps the monitors on.
+- **Low battery (10%):** `nap run` exits with 10, and `ExecStopPost` suspends, since the sleep block is gone only by then.
+- **The image has the root half**, `adamite-nap-usb.service` and its polkit rule (`files/nap/` in `adamite`). Without it the nap works but uses more battery.
+- **Nothing is frozen on purpose.** Measured on 2026-12-27 on an Acer Nitro ANV15-52: freezing the desktop and services saved nothing on battery, while letting the USB keyboard and mouse sleep took it from about 8 W to 3 W.
 
 ## Next steps
 
