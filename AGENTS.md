@@ -27,7 +27,7 @@ adamite nap [stop]     # Agent Nap: locked, screens off, sleep blocked, agents k
 ## Building and testing
 
 - The host has no Blood or Clang. Build in the Space or a container that has `clang` (16+). Blood is pre-alpha with no backward compatibility, so install the version this code was written for:
-  `curl -fsSLO https://github.com/anomalyco/blood/raw/HEAD/tools/install/install.sh && sh install.sh --version 0.0.19` (installs to `~/.blood`)
+  `curl -fsSLO https://github.com/anomalyco/blood/raw/HEAD/tools/install/install.sh && sh install.sh --version 0.0.24` (installs to `~/.blood`)
 - Then: `blood test && blood check && blood lint && blood build adamite.main -o ./adamite`
 - `blood lint` warns `empty_catch_swallow` where errors are ignored on purpose.
 - The window: `tools/build-gui.sh`, which builds inside a clone of Blood (in `target/blood`). Adding `ui` as an ordinary dependency does not work: Blood 0.0.19 compiles external C code without inline assembly, which `ui` needs on Linux.
