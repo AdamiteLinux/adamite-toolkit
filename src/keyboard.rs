@@ -584,7 +584,7 @@ fn again(every: u64, act: impl Fn() + 'static) -> glib::SourceId {
 
 /// What's shown above a held key. Sliding sideways moves through it.
 struct Choices {
-    bubble: gtk::Popover,
+    bubble: gtk::Widget,
     labels: Vec<gtk::Label>,
     chars: Vec<char>,
     /// The letter that's already typed, right above the finger.
@@ -616,29 +616,9 @@ impl Choices {
             })
             .collect();
         labels[start].add_css_class("on");
-        // It must not take the focus from the password.
-        let bubble = gtk::Popover::builder()
-            .child(&row)
-            .autohide(false)
-            .can_focus(false)
-            .has_arrow(false)
-            .position(gtk::PositionType::Top)
-            .halign(side)
-            .css_classes(["choices"])
-            .build();
         let left = x as i32 - CHOICE / 2;
-        bubble.set_pointing_to(Some(&gdk::Rectangle::new(left, 0, CHOICE, 1)));
-        bubble.set_parent(key);
-        bubble.popup();
-        // The bubble is a surface of its own, and would take the finger from the key when it slides there.
-        // GTK sets this area again at every layout.
-        if let Some(surface) = bubble.surface() {
-            let ignore = |surface: &gdk::Surface| {
-                surface.set_input_region(Some(&gtk::cairo::Region::create()));
-            };
-            ignore(&surface);
-            surface.connect_layout(move |surface, _, _| ignore(surface));
-        }
+        let bubble =
+            show_inside(key, &row, left, side).unwrap_or_else(|| show_above(key, &row, left, side));
         Some(Self {
             bubble,
             labels,
@@ -661,6 +641,63 @@ impl Drop for Choices {
     fn drop(&mut self) {
         self.bubble.unparent();
     }
+}
+
+/// Puts the choices in the window itself, if the keyboard is in a `gtk::Overlay` that has room above the key.
+/// A locked screen shows nothing outside its window.
+fn show_inside(
+    key: &gtk::Button,
+    row: &gtk::Box,
+    left: i32,
+    side: gtk::Align,
+) -> Option<gtk::Widget> {
+    let overlay = key.ancestor(gtk::Overlay::static_type())?;
+    let overlay = overlay.downcast::<gtk::Overlay>().ok()?;
+    let corner = key.compute_point(&overlay, &gtk::graphene::Point::new(left as f32, 0.0))?;
+    let (left, bottom) = (corner.x() as i32, corner.y() as i32);
+    if bottom < CHOICE {
+        return None;
+    }
+    row.add_css_class("choices");
+    // Or the finger would leave the key when it slides there.
+    row.set_can_target(false);
+    row.set_valign(gtk::Align::End);
+    row.set_margin_bottom(overlay.height() - bottom);
+    row.set_halign(side);
+    if side == gtk::Align::Start {
+        row.set_margin_start(left.max(0));
+    } else {
+        row.set_margin_end((overlay.width() - left - CHOICE).max(0));
+    }
+    overlay.add_overlay(row);
+    Some(row.clone().upcast())
+}
+
+/// Puts the choices in a surface of their own, for a window that's only as large as the keyboard.
+fn show_above(key: &gtk::Button, row: &gtk::Box, left: i32, side: gtk::Align) -> gtk::Widget {
+    // It must not take the focus from the password.
+    let bubble = gtk::Popover::builder()
+        .child(row)
+        .autohide(false)
+        .can_focus(false)
+        .has_arrow(false)
+        .position(gtk::PositionType::Top)
+        .halign(side)
+        .css_classes(["choices"])
+        .build();
+    bubble.set_pointing_to(Some(&gdk::Rectangle::new(left, 0, CHOICE, 1)));
+    bubble.set_parent(key);
+    bubble.popup();
+    // The bubble is a surface of its own, and would take the finger from the key when it slides there.
+    // GTK sets this area again at every layout.
+    if let Some(surface) = bubble.surface() {
+        let ignore = |surface: &gdk::Surface| {
+            surface.set_input_region(Some(&gtk::cairo::Region::create()));
+        };
+        ignore(&surface);
+        surface.connect_layout(move |surface, _, _| ignore(surface));
+    }
+    bubble.upcast()
 }
 
 /// Lets a key offer other letters when held. The letter itself was typed when the finger landed, so this

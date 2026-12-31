@@ -81,6 +81,7 @@ button.key > :not(popover) {
   box-shadow: inset 0 0 0 3px white;
 }
 
+box.choices,
 popover.choices > contents {
   min-width: 0;
   padding: 2px 0;
@@ -89,12 +90,12 @@ popover.choices > contents {
   font-size: 17pt;
 }
 
-popover.choices label {
+.choices label {
   min-height: 42px;
   border-radius: 10px;
 }
 
-popover.choices label.on {
+.choices label.on {
   background: var(--accent-bg-color);
   color: var(--accent-fg-color);
 }

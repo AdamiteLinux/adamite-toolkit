@@ -32,10 +32,12 @@ Mod+Shift+T { spawn "adamite-keyboard"; }
 ## The library
 
 ```toml
-adamite-keyboard = { git = "https://github.com/AdamiteLinux/adamite-keyboard", tag = "v0.1.0" }
+adamite-keyboard = { git = "https://github.com/AdamiteLinux/adamite-keyboard", tag = "v0.1.1" }
 ```
 
 `keyboard::new` returns the keyboard and a function that takes the buttons of a controller. The program does the typing, loads `keyboard::STYLE`, and sets the height and text size from `keyboard::height` and `keyboard::size`. `gamepad::watch` reads the controllers.
+
+With the keyboard inside a `gtk::Overlay` that has room above it, the accents of a held letter show in the window itself. Otherwise they get a popover, which a locked screen doesn't show.
 
 A program that uses it can be built with a changed copy, without publishing it first:
 
