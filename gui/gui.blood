@@ -3,11 +3,11 @@
 /// a terminal, where its wizards and password prompts work.
 namespace adamite.gui
 
-@derive(Copy, Eq) pub enum Page { Apps, Games, Wm }
+@derive(Copy, Eq) pub enum Page { Apps, Games, Wm, User }
 
 /// `Install` and `Remove` hold a position in `adamite.APPS`, and `Choose` in the listed games and GPUs; no GPU
 /// means Automatic.
-@derive(Copy, Eq) pub enum Msg { Show(Page), Menu, Refresh, Setup, Install(u64), Remove(u64), Poll, CloseProblem, Choose { game: u64, gpu: Option<u64> } }
+@derive(Copy, Eq) pub enum Msg { Show(Page), Menu, Refresh, Setup, Install(u64), Remove(u64), Poll, CloseProblem, Password, AddFinger(u64), RemoveFinger(u64), StopScan, PollScan, Choose { game: u64, gpu: Option<u64> } }
 
 // Narrower windows show the sidebar over the page, and only when asked for.
 const NARROW: f32 = 640.0
@@ -47,6 +47,11 @@ pub struct State {
     // the profile.
     job: Option<Job> = .None
     problem: Option<Problem> = .None
+    // The fprintd names of the saved ones, or why there can't be any.
+    fingers: Vec<str> = []
+    no_fingers: str = ""
+    // The finger being saved or removed.
+    scan: Option<Scan> = .None
     // Uploaded once the window is open, in the order of `adamite.APPS`, then the Nix and Flatpak logos.
     icons: Vec<ui.ImageId> = []
 }
@@ -98,6 +103,7 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
                                 .Apps => apps_page(s, mut v, look)
                                 .Games => games_page(s, mut v, look)
                                 .Wm => wm_page(s, mut v, look)
+                                .User => user_page(s, mut v, look)
                             }
                         }
                     }
@@ -129,7 +135,7 @@ priv fn sidebar(mut v: ui.View<Msg>, key: str, current: Page) {
         v.row("name", ui.Box { h: .Fixed { pt: TAP }, align: .Center }) { mut v =>
             v.text_box("title", "Adamite Toolkit", .Fill, .Hug, title_style(mut v))
         }
-        for (item, page) in [("apps", Page.Apps), ("games", Page.Games), ("wm", Page.Wm)] {
+        for (item, page) in [("apps", Page.Apps), ("games", Page.Games), ("wm", Page.Wm), ("user", Page.User)] {
             button(mut v, item, page_name(page), .Fill, TAP, if page == current { .NavOn } else { .Nav }, .Show(page))
         }
     }
@@ -176,6 +182,7 @@ priv fn page_name(page: Page) -> str {
         .Apps => "Apps"
         .Games => "Games"
         .Wm => "Window manager"
+        .User => "User"
     }
 }
 
@@ -359,6 +366,7 @@ priv fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.
             // The checks enter the Space, so they wait until their page is first opened.
             if page == .Wm && s.rows.is_empty() { s.rows = adamite.checks() }
             if page == .Games { load_games(mut s) }
+            if page == .User { load_fingers(mut s) }
         }
         .Menu => s.menu = !s.menu
         .Refresh => {
@@ -367,6 +375,7 @@ priv fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.
                 .Apps => s.installed = adamite.apps_installed()
                 .Games => load_games(mut s)
                 .Wm => s.rows = adamite.checks()
+                .User => load_fingers(mut s)
             }
         }
         .Setup => s.note = open_terminal([s.cli.clone(), "setup", "hyprpm"])
@@ -374,6 +383,15 @@ priv fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.
         .Remove(i) => begin(mut s, i, true, mut cmds)
         .Poll => poll(mut s, mut cmds)
         .CloseProblem => s.problem = .None
+        .Password => s.note = open_terminal(["passwd"])
+        .AddFinger(i) => scan(mut s, i, false, mut cmds)
+        .RemoveFinger(i) => scan(mut s, i, true, mut cmds)
+        .PollScan => poll_scan(mut s, mut cmds)
+        .StopScan => {
+            let .Some(scan) = s.scan.take() else { return }
+            scan.stopped = true
+            s.scan = .Some(move scan)
+        }
         .Choose { game, gpu } => {
             let env: Vec<str> = if gpu is .Some(g) { s.steam.gpus[g].env.clone() } else { [] }
             s.note = ""
@@ -397,11 +415,21 @@ priv fn begin(mut s: State, app: u64, remove: bool, mut cmds: ui.Cmds<Msg>) need
     }
 }
 
+priv fn scan(mut s: State, finger: u64, remove: bool, mut cmds: ui.Cmds<Msg>) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    if s.scan.is_some() { return }
+    try {
+        s.scan = .Some(start_scan(finger, remove)?)
+        cmds.after(std.time.millis(POLL_MS), .PollScan)
+    } catch {
+        adamite.Failure { why } => s.note = why
+    }
+}
+
 /// Moves the progress bar, or ends the job once its command has.
 priv fn poll(mut s: State, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs, std.sys.Process } {
     let .Some(job) = s.job.take() else { return }
     try {
-        read_log(mut job)?
+        for line in new_lines(job.log, mut job.at)? { read_line(mut job, line) }
     } catch {
         e => {
             job.why = "Can't read ${job.log}: ${e}"

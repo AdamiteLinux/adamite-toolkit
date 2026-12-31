@@ -20,9 +20,9 @@ adamite nap [stop]     # Agent Nap: locked, screens off, sleep blocked, agents k
 
 ## Layout
 
-- `src/main.blood` holds the CLI and the Hyprland plugin code; `src/games.blood` the GPU choice for Steam games; `src/nap.blood` Agent Nap. Tests are in the `_tests.blood` file next to each.
+- `src/main.blood` holds the CLI and the Hyprland plugin code; `src/games.blood` the GPU choice for Steam games; `src/nap.blood` Agent Nap; `src/user.blood` the saved fingerprints. Tests are in the `_tests.blood` file next to each.
 - `references/` is ignored by Git. `references/blood` is a clone of Blood at the version in use; its `skills/blood/SKILL.md` is the language guide.
-- `gui/` is the window, a separate package so the CLI has no dependencies. It is a settings window with a sidebar behind a menu button; under 640 points wide the sidebar opens over the page. It copies the look of GTK 4 (Adwaita, dark only) with its own colors in `gui.blood`. Buttons use the local `button` (48 points high or more, for fingers), not `ui.kit.button`. Pages: Apps (`APPS` in `src/main.blood`), Games (a GPU for each Steam game) and Window manager (Hyprland plugin checks). A new feature is a `Page` variant plus its draw function. Setting up plugins opens in `foot`, since it has wizards. Apps are a grid of 3:4 cards with an icon and Install or Remove; `tools/build-gui.sh` turns `gui/icons/*.png` into constants, since Blood can't embed files, so a new app also needs an icon there and in `upload_icons`. The logo in a card's corner says whether it comes from Flatpak or Nix. `gui/job.blood` runs the app's command detached, with its output in `$XDG_RUNTIME_DIR/adamite-gui-PID.log`, and the window polls that file for the progress bar (Flatpak's percentages, Nix's `internal-json` log). One app at a time, since two Nix commands would both rewrite the profile. Errors show in a popup. The window has no update button; `adamite install` updates.
+- `gui/` is the window, a separate package so the CLI has no dependencies. It is a settings window with a sidebar behind a menu button; under 640 points wide the sidebar opens over the page. It copies the look of GTK 4 (Adwaita, dark only) with its own colors in `gui.blood`. Buttons use the local `button` (48 points high or more, for fingers), not `ui.kit.button`. Pages: Apps (`APPS` in `src/main.blood`), Games (a GPU for each Steam game), Window manager (Hyprland plugin checks) and User (password and fingerprints). A new feature is a `Page` variant plus its draw function. Setting up plugins opens in `foot`, since it has wizards. Apps are a grid of 3:4 cards with an icon and Install or Remove; `tools/build-gui.sh` turns `gui/icons/*.png` into constants, since Blood can't embed files, so a new app also needs an icon there and in `upload_icons`. The logo in a card's corner says whether it comes from Flatpak or Nix. `gui/job.blood` runs the app's command detached, with its output in `$XDG_RUNTIME_DIR/adamite-gui-PID.log`, and the window polls that file for the progress bar (Flatpak's percentages, Nix's `internal-json` log). One app at a time, since two Nix commands would both rewrite the profile. Errors show in a popup. The window has no update button; `adamite install` updates.
 - `package.blood` is the manifest. The CLI uses only the Blood standard library. Arguments are matched by hand, since there are only a few subcommands.
 - The companion package work lives in `~/Projects/adamite-pkgs`, on branch `hyprpm-space-builds`:
   - `specs/hyprland/hyprland.spec` builds `hyprland`, `hyprpm` (host manager, no compiler) and `adamite-hyprland-plugin-sdk` (headers, `hyprland.pc`, `hyprland-version.json` and the toolchain, for the Space).
@@ -113,6 +113,16 @@ The checks, in order:
 - **Low battery (10%):** `nap run` exits with 10, and `ExecStopPost` suspends, since the sleep block is gone only by then.
 - **The image has the root half**, `adamite-nap-usb.service` and its polkit rule (`files/nap/` in `adamite`). Without it the nap works but uses more battery.
 - **Nothing is frozen on purpose.** Measured on 2026-12-27 on an Acer Nitro ANV15-52: freezing the desktop and services saved nothing on battery, while letting the USB keyboard and mouse sleep took it from about 8 W to 3 W.
+
+## User page
+
+`gui/finger.blood` and `src/user.blood`.
+
+- **Password:** opens `passwd` in `foot`. Blood's `ui` has no field that hides what is typed, so don't ask for a password in the window until it does.
+- **Fingerprints:** runs `fprintd-enroll` and `fprintd-delete` in the background, the way apps are installed, and turns their output into hints. fprintd asks polkit, so the desktop needs a polkit agent to show the password prompt.
+- **Two minutes at most** (`timeout`): `fprintd-enroll` waits forever without a touch and would keep the reader busy, also after the window is closed.
+- **Needs `fprintd`**, which Adamite's image has since 2026-12-31. Without it the page says so. Using the saved fingers is up to adamite-greeter's login and lock screens.
+- **Checked on 2026-12-31** in a container with the real `fprintd` commands and a pretend reader: add, retry, remove, cancel, a finger saved twice, and changing the password. Not checked: a real reader and the polkit prompt.
 
 ## Next steps
 

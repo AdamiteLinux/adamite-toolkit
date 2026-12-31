@@ -3,8 +3,8 @@
 namespace adamite.gui
 
 const EXIT: str = "adamite-exit "
-// $0 is the log file. The last line tells the window that the command ended, and how.
-const RUN: str = r#"exec >"$0" 2>&1; export LC_ALL=C.UTF-8; "$@"; printf '\nadamite-exit %s\n' "$?""#
+// $0 is the log file. The first line has the command's process ID, for stopping it. The last line tells the window that the command ended, and how.
+const RUN: str = r#"exec >"$0" 2>&1; export LC_ALL=C.UTF-8; "$@" & printf 'adamite-pid %s\n' "$!"; wait "$!"; printf '\nadamite-exit %s\n' "$?""#
 const POLL_MS: i64 = 200
 const READ_MAX: u64 = 1048576
 
@@ -33,36 +33,43 @@ pub struct Job {
 pub struct Problem { title: str, why: str }
 
 priv fn start_job(app: u64, remove: bool) -> Job needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { adamite.Failure } {
+    let argv = adamite.app_command(adamite.APPS[app], remove)
+    if adamite.APPS[app].id != "bazaar" {
+        argv.push("--log-format")
+        argv.push("internal-json")
+    }
+    Job { app, remove, log: start_logged("app", argv)? }
+}
+
+/// Runs `argv` in the background, and returns the log file it writes to.
+priv fn start_logged(what: str, argv: [str]) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { adamite.Failure } {
     let .Some(dir) = std.sys.Env.var("XDG_RUNTIME_DIR") else { fail adamite.Failure { why: "XDG_RUNTIME_DIR is not set" } }
-    let log = std.path.join(dir, "adamite-gui-${std.sys.Process.pid()}.log")
+    let log = std.path.join(dir, "adamite-gui-${std.sys.Process.pid()}-$what.log")
     let cmd = std.sys.command("sh")
     for a in ["-c", RUN, log.clone()] { std.sys.arg(mut cmd, a) }
-    for a in adamite.app_command(adamite.APPS[app], remove) { std.sys.arg(mut cmd, a) }
-    if adamite.APPS[app].id != "bazaar" {
-        for a in ["--log-format", "internal-json"] { std.sys.arg(mut cmd, a) }
-    }
+    for a in argv { std.sys.arg(mut cmd, a) }
     try {
         std.sys.write_text(log, "")?
         spawn_detached(cmd)?
     } catch {
         e => fail adamite.Failure { why: "${e}" }
     }
-    Job { app, remove, log }
+    log
 }
 
-/// Reads what the command wrote since the last time.
-priv fn read_log(mut job: Job) needs { std.sys.Fs } fails { std.sys.IoError } {
-    let fd = std.sys.Fs.open(job.log, .Read)?
+/// The lines the command wrote after position `at`, which moves on.
+priv fn new_lines(log: str, mut at: u64) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(log, .Read)?
     let new = std.bytes.Bytes.new()
-    let got = try std.sys.Fs.read_at(fd, job.at, READ_MAX, mut new)
+    let got = try std.sys.Fs.read_at(fd, at, READ_MAX, mut new)
     std.sys.close_quiet(move fd)
     let _ = move got?
     let bytes = new.view_of()
     // The last line may be half written, so it waits for the next read.
     let end = bytes.len
     while end > 0 && bytes[end - 1] != '\n' { end -= 1 }
-    job.at += end
-    for line in std.text.from_utf8_lossy(bytes[0..end]).lines() { read_line(mut job, line) }
+    at += end
+    std.text.from_utf8_lossy(bytes[0..end]).lines()
 }
 
 priv fn read_line(mut job: Job, line: str) {
