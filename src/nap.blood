@@ -22,7 +22,10 @@ priv fn nap() -> u8 needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.
             fail Failure { why: "already napping. `adamite nap stop` ends it" }
         }
         if on_low_battery() { fail Failure { why: "the battery is at $LOW_BATTERY% or less. Plug in the charger first" } }
-        let _ = run(["noctalia", "msg", "session", "lock"])?
+        // Noctalia refuses while its own lock screen is off. Then Adamite's is the one in use.
+        if (try run(["noctalia", "msg", "session", "lock"])).is_err() {
+            let _ = run(["systemctl", "--user", "start", "adamite-lock.service"])?
+        }
         let waited: u64 = 0
         while !locked()? {
             if waited == 5 { fail Failure { why: "the screen did not lock" } }
@@ -71,7 +74,9 @@ priv fn run_nap() -> u8 needs { std.sys.Clock, std.sys.Fs, std.sys.Process } {
 }
 
 priv fn locked() -> bool needs { std.sys.Process } fails { Failure } {
-    is_locked(run(["noctalia", "msg", "status"])?)?
+    // Adamite's lock screen tells logind. Noctalia only knows about its own, and as a service it can't tell logind.
+    run(["loginctl", "show-session", "auto", "--property=LockedHint", "--value"])?.trim() == "yes"
+        || is_locked(run(["noctalia", "msg", "status"])?)?
 }
 
 /// Whether `noctalia msg status` says the screen is locked.
