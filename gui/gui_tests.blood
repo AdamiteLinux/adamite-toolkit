@@ -1,43 +1,127 @@
 namespace adamite.gui
 
-@derive(Copy) struct Seen { setup: bool = false, bazaar: bool = false, wm: bool = false }
+@derive(Copy) struct Seen { menu: bool = false, setup: bool = false, app: u64 = 0, removed: Option<u64> = .None, closed: bool = false, wm: bool = false, game: u64 = 0, gpu: Option<u64> = .None }
 
-fn draw_wm(_s: Seen, mut v: ui.View<Msg>) {
+fn draw_wm(s: Seen, mut v: ui.View<Msg>) {
     let rows: Vec<adamite.Row> = [adamite.Row { name: "Space", ok: false, detail: "no 'fedora' Space" }]
-    draw(State { page: .Wm, bazaar: false, rows: move rows, cli: "adamite", note: "" }, mut v)
+    draw(State { page: .Wm, menu: s.menu, installed: [true, false, false, false, false, false, false, false], has_brave: true, rows: move rows, steam: no_games(), cli: "adamite", note: "" }, mut v)
 }
 
-fn draw_apps(_s: Seen, mut v: ui.View<Msg>) {
-    draw(State { page: .Apps, bazaar: false, rows: [], cli: "adamite", note: "" }, mut v)
+fn draw_apps(s: Seen, mut v: ui.View<Msg>) {
+    draw(State { page: .Apps, menu: s.menu, installed: [true, false, false, false, false, false, false, false], has_brave: true, rows: [], steam: no_games(), cli: "adamite", note: "" }, mut v)
+}
+
+fn draw_games(s: Seen, mut v: ui.View<Msg>) {
+    let gpus: Vec<adamite.Gpu> = [adamite.Gpu { name: "Intel [UHD]", env: ["DRI_PRIME=a"] }, adamite.Gpu { name: "NVIDIA", env: ["DRI_PRIME=b"] }]
+    let games: Vec<adamite.Game> = [
+        adamite.Game { appid: "7", name: "One", choice: .Auto },
+        adamite.Game { appid: "8", name: "Two", choice: .Other("DRI_PRIME=c") },
+    ]
+    let steam = adamite.Games { gpus: move gpus, games: move games }
+    draw(State { page: .Games, menu: s.menu, installed: [true, false, false, false, false, false, false, false], has_brave: true, rows: [], steam: move steam, cli: "adamite", note: "" }, mut v)
 }
 
 fn remember(mut s: Seen, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
     match msg {
         .Setup => s.setup = true
-        .Bazaar => s.bazaar = true
+        .Install(i) => s.app = i
+        .Remove(i) => s.removed = .Some(i)
+        .CloseProblem => s.closed = true
+        .Poll => {}
         .Show(page) => s.wm = page == .Wm
+        .Menu => s.menu = !s.menu
         .Refresh => {}
+        .Choose { game, gpu } => {
+            s.game = game
+            s.gpu = gpu
+        }
     }
     move cmds
 }
 
 test "the sidebar opens the window manager page, where Set up works" {
     let s = Seen {}
-    let w = ui.Scene.open<Msg>(128, 780.0, 640.0)
+    let w = ui.Scene.open<Msg>(128, 860.0, 640.0)
     let sh = ui.FakeShell {}
     let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_wm)
-    let root = ui.key("root")
+    let root = ui.key("root").child("window")
     w.input_with(mut s, .Activate { id: root.child("nav").child("wm") }, draw_wm, remember)
-    w.input_with(mut s, .Activate { id: root.child("page").child("actions").child("setup") }, draw_wm, remember)
+    w.input_with(mut s, .Activate { id: root.child("page").child("list").child("clamp").child("content").child("setup") }, draw_wm, remember)
     assert s.wm && s.setup
 }
 
-test "the apps page installs Bazaar" {
+test "the apps page installs the right app" {
     let s = Seen {}
-    let w = ui.Scene.open<Msg>(128, 780.0, 640.0)
+    let w = ui.Scene.open<Msg>(128, 860.0, 640.0)
     let sh = ui.FakeShell {}
     let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_apps)
-    let install = ui.key("root").child("page").child("list").child("bazaar").child("install")
-    w.input_with(mut s, .Activate { id: install }, draw_apps, remember)
-    assert s.bazaar
+    let content = ui.key("root").child("window").child("page").child("list").child("clamp").child("content")
+    w.input_with(mut s, .Activate { id: content.child("apps").index(2).child("install") }, draw_apps, remember)
+    assert s.app == 2
+    w.input_with(mut s, .Activate { id: content.child("apps").index(0).child("remove") }, draw_apps, remember)
+    assert s.removed is .Some(0)
+}
+
+fn draw_busy(s: Seen, mut v: ui.View<Msg>) {
+    let job = Job { app: 1, remove: false, log: "", done: 0.5 }
+    draw(State { page: .Apps, menu: s.menu, installed: [true, false, false, false, false, false, false, false], has_brave: true, rows: [], steam: no_games(), cli: "adamite", note: "", job: .Some(move job) }, mut v)
+}
+
+test "while an app installs, the apps page takes no other install" {
+    let s = Seen {}
+    let w = ui.Scene.open<Msg>(128, 860.0, 640.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_busy)
+    let content = ui.key("root").child("window").child("page").child("list").child("clamp").child("content")
+    w.input_with(mut s, .Activate { id: content.child("apps").index(2).child("install") }, draw_busy, remember)
+    w.input_with(mut s, .Activate { id: content.child("apps").index(0).child("remove") }, draw_busy, remember)
+    assert s.app == 0 && s.removed.is_none()
+}
+
+fn draw_problem(s: Seen, mut v: ui.View<Msg>) {
+    let problem = Problem { title: "Could not install Bazaar", why: "No network" }
+    draw(State { page: .Apps, menu: s.menu, installed: [true, false, false, false, false, false, false, false], has_brave: true, rows: [], steam: no_games(), cli: "adamite", note: "", problem: .Some(move problem) }, mut v)
+}
+
+test "the error window closes, and covers the page" {
+    let s = Seen {}
+    let w = ui.Scene.open<Msg>(128, 860.0, 640.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_problem)
+    let close = ui.key("root").child("problem").child("center").child("panel").child("close")
+    w.input_with(mut s, .Activate { id: close }, draw_problem, remember)
+    assert s.closed
+}
+
+test "the games page chooses a GPU for the right game" {
+    let s = Seen {}
+    let w = ui.Scene.open<Msg>(128, 860.0, 640.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_games)
+    let second = ui.key("root").child("window").child("page").child("list").child("clamp").child("content").index(1).child("choices")
+    w.input_with(mut s, .Activate { id: second.child("gpu1") }, draw_games, remember)
+    assert s.game == 1 && s.gpu is .Some(1)
+    w.input_with(mut s, .Activate { id: second.child("auto") }, draw_games, remember)
+    assert s.gpu.is_none()
+}
+
+test "the page shows short GPU names" {
+    assert short_name("NVIDIA Corporation AD107M [GeForce RTX 4060]") == "GeForce RTX 4060"
+    assert short_name("Unknown Graphics Controller") == "Unknown Graphics Controller"
+}
+
+test "in a narrow window, the page menu opens over the page" {
+    let s = Seen {}
+    let w = ui.Scene.open<Msg>(128, 400.0, 640.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_apps)
+    let root = ui.key("root")
+    let item = root.child("drawer").child("panel").child("nav").child("wm")
+    w.input_with(mut s, .Activate { id: item }, draw_apps, remember)
+    assert !s.wm
+    w.input_with(mut s, .Activate { id: root.child("window").child("page").child("top").child("start").child("menu").child("action") }, draw_apps, remember)
+    assert s.menu
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_apps)
+    w.input_with(mut s, .Activate { id: item }, draw_apps, remember)
+    assert s.wm
 }

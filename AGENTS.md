@@ -12,26 +12,31 @@ The first feature is Hyprland plugin support. The host `hyprpm` manages and load
 adamite check hyprpm   # read-only; prints ok/FAIL with the exact fix, exits 1 on any failure
 adamite setup hyprpm   # creates and fixes what check reports, with the user confirming each change
 adamite install bazaar # installs or updates the Bazaar app store from Flathub, system-wide
+adamite install vscode|brave-origin|code-cursor|intellij-idea|pycharm|android-studio|github-desktop # the same for a Nix package, in the user's own profile
+adamite games          # lists the GPUs and which one each installed Steam game uses
+adamite games APPID auto|GPU  # changes it, with the GPU's number from that list
 adamite nap [stop]     # Agent Nap: locked, screens off, sleep blocked, agents keep running
 ```
 
 ## Layout
 
-- `src/main.blood` holds the CLI and the Hyprland plugin code; `src/nap.blood` Agent Nap. Tests are in the `_tests.blood` file next to each.
-- `gui/` is the window, a separate package so the CLI has no dependencies. It is a settings window with a sidebar: Apps (Bazaar) and Window manager (Hyprland plugin checks). A new feature is a `Page` variant plus its draw function. Commands that change things open in `foot`.
-- `package.blood` is the manifest. The CLI uses only the Blood standard library. Arguments are matched by hand, since there are only three subcommands.
+- `src/main.blood` holds the CLI and the Hyprland plugin code; `src/games.blood` the GPU choice for Steam games; `src/nap.blood` Agent Nap. Tests are in the `_tests.blood` file next to each.
+- `references/` is ignored by Git. `references/blood` is a clone of Blood at the version in use; its `skills/blood/SKILL.md` is the language guide.
+- `gui/` is the window, a separate package so the CLI has no dependencies. It is a settings window with a sidebar behind a menu button; under 640 points wide the sidebar opens over the page. It copies the look of GTK 4 (Adwaita, dark only) with its own colors in `gui.blood`. Buttons use the local `button` (48 points high or more, for fingers), not `ui.kit.button`. Pages: Apps (`APPS` in `src/main.blood`), Games (a GPU for each Steam game) and Window manager (Hyprland plugin checks). A new feature is a `Page` variant plus its draw function. Setting up plugins opens in `foot`, since it has wizards. Apps are a grid of 3:4 cards with an icon and Install or Remove; `tools/build-gui.sh` turns `gui/icons/*.png` into constants, since Blood can't embed files, so a new app also needs an icon there and in `upload_icons`. The logo in a card's corner says whether it comes from Flatpak or Nix. `gui/job.blood` runs the app's command detached, with its output in `$XDG_RUNTIME_DIR/adamite-gui-PID.log`, and the window polls that file for the progress bar (Flatpak's percentages, Nix's `internal-json` log). One app at a time, since two Nix commands would both rewrite the profile. Errors show in a popup. The window has no update button; `adamite install` updates.
+- `package.blood` is the manifest. The CLI uses only the Blood standard library. Arguments are matched by hand, since there are only a few subcommands.
 - The companion package work lives in `~/Projects/adamite-pkgs`, on branch `hyprpm-space-builds`:
   - `specs/hyprland/hyprland.spec` builds `hyprland`, `hyprpm` (host manager, no compiler) and `adamite-hyprland-plugin-sdk` (headers, `hyprland.pc`, `hyprland-version.json` and the toolchain, for the Space).
   - `specs/hyprland/hyprpm-packaged-headers.patch` (~740 lines) makes `hyprpm` build plugins in the Space. When you edit it, update its checksum in `specs/hyprland/sources`.
 
 ## Building and testing
 
-- The host has no Blood or Clang. Build in the Space or a container that has `clang` (16+). Blood is pre-alpha with no backward compatibility, so install the version this code was written for:
+- The host has Blood in `~/.blood` but no Clang. Build in the Space or a container that has `clang` (16+). Blood is pre-alpha with no backward compatibility, so install the version this code was written for:
   `curl -fsSLO https://github.com/anomalyco/blood/raw/HEAD/tools/install/install.sh && sh install.sh --version 0.0.24` (installs to `~/.blood`)
 - Then: `blood test && blood check && blood lint && blood build adamite.main -o ./adamite`
 - `blood lint` warns `empty_catch_swallow` where errors are ignored on purpose.
-- The window: `tools/build-gui.sh`, which builds inside a clone of Blood (in `target/blood`). Adding `ui` as an ordinary dependency does not work: Blood 0.0.19 compiles external C code without inline assembly, which `ui` needs on Linux.
+- The window: `tools/build-gui.sh`, which builds inside a clone of Blood (in `target/blood`, where the package build puts its own copy; delete that folder after changing the tag). Adding `ui` as an ordinary dependency does not work: Blood 0.0.19 compiled external C code without inline assembly, which `ui` needs on Linux. Not tried again on 0.0.24, whose notes mention a fix.
   It needs `git`, Clang 19+, the Wayland, XCB, xkbcommon, FreeType, HarfBuzz, Fontconfig and D-Bus devel packages, and wgpu-native v29.0.1.1 headers in `/usr/local/include/webgpu`. Put only `libwgpu_native.a` in `/usr/local/lib`, so it is linked statically and the host needs nothing new.
+  `tools/ui-touch.patch` adds touchscreens: Blood's `ui` ignores `wl_touch`, and Hyprland does not turn touch into mouse clicks. A tap clicks and a drag scrolls. Drop it once Blood does this itself.
   Install `adamite` and `adamite-gui` in the same folder.
 - Run the binary on the host: `./adamite check hyprpm`. It links only glibc.
 - Throwaway tests use `podman` with `registry.fedoraproject.org/fedora:45`. **Never mount `~/Projects` with `:Z`.** Relabeling hides the folder from the Space. Use `--security-opt label=disable`, and if it already happened, fix it with `restorecon -RF <path>`.
@@ -51,6 +56,9 @@ The checks, in order:
 
 ## Known limits and workarounds
 
+- **Nix apps can't use the host's GPU drivers** (see the image's readme), so VS Code and Brave may draw on the CPU. That is why Zed and Godot, which need the GPU, are not in `APPS`.
+- **Nix refuses two packages with the same file in one profile**, such as VS Code and VSCodium. Try a new app together with the rest of `APPS` before adding it.
+- **Brave Origin is in the image as an RPM** with the same launcher entry names as the Nix package, and `/usr/share` comes first, so the app menu opens the RPM. The window shows "Included in Adamite" when `/usr/bin/brave-origin` exists.
 - **`spaces enter SPACE -- CMD` always exits 0.** `spaces.priv` uses `machinectl shell`, which doesn't pass on the exit status. `systemd-run --machine=… --uid=… --wait --pipe|--pty` does (verified: it returns 7 for `exit 7`). Until upstream fixes it:
   - The toolkit's `space_run` / `guest_status` print `$?` as the last output line and parse it.
   - The `hyprpm` patch writes the status to `HyprpmBuilds/<job>.status`.
@@ -68,6 +76,33 @@ The checks, in order:
 - The SDK is not published to `pkgs.adamite.org`, so `setup`'s install step reports "No match". For local testing, install the RPM by hand: `spaces enter --root fedora -- dnf install --setopt=install_weak_deps=False ~/Projects/adamite-pkgs/out/built/adamite-hyprland-plugin-sdk-*.rpm`
 - The user's `fedora` Space was recreated: Fedora 45, only `Downloads` shared, no SDK, no cargo. `check` currently fails the shared folder and SDK checks.
 - Verified end to end on the old Space: all four `hyprwm/hyprland-plugins` built in the Space, and `enable`, `reload` and `disable` worked on the live compositor. Failure cases (ABI mismatch, missing SDK, missing Space, a failed build during `update`, recovery) passed in a container.
+
+## Choosing which GPU each game uses
+
+`src/games.blood`. Lets the user pick a GPU for each Steam game, or leave it on Automatic.
+
+**Why:** native OpenGL games run on the desktop's GPU, usually the integrated one. Project Zomboid does this on an Intel + RTX 4060 laptop. Windows games mostly pick the discrete GPU themselves, through DXVK or VKD3D-Proton. Don't move all of Steam to the discrete GPU instead: Flathub [removed that hint](https://github.com/flathub/com.valvesoftware.Steam/commit/fdbd21c0) because Steam's interface failed to start that way, and it can keep the GPU awake.
+
+**How it works:**
+- **GPUs:** `switcherooctl list` prints each GPU's name and the variables that select it, which are used as they are. Needs `switcheroo-control` installed and its service running; without the service the list is empty.
+- **Games:** Steam is the Flatpak. `config/libraryfolders.vdf` lists the libraries, and each `steamapps/appmanifest_*.acf` has an `appid` and `name`. Proton, Steam Linux Runtime and Steamworks redistributables are hidden.
+- **Saving:** the variables go at the start of the game's `LaunchOptions`, in `userdata/<account>/config/localconfig.vdf`. The account is the one marked `MostRecent` in `config/loginusers.vdf`; Steam can leave that mark out (seen 2026-12-26), so otherwise it is the one with the newest `timestamp`.
+
+**Must hold:**
+- Refuse to save while Steam is running: it keeps this file in memory and can overwrite the change.
+- Back up to `localconfig.vdf.adamite-backup`, then replace the file atomically. Change only that game's `LaunchOptions` and leave the rest byte for byte.
+- Keep the user's own launch options. Automatic removes only the GPU variables. Options without `%command%` are game arguments, so they go after it.
+- Options that run several commands (`cd x && %command%`) are refused, since leading variables would reach only the first one.
+- Show when a saved GPU is no longer connected. `is_gpu_var` lists every variable name switcheroo-control 3.0 sets so that these can be recognized; update it if switcheroo-control adds one.
+
+**Checked on 2026-12-26** (that laptop, NVIDIA 620.85.02):
+- Inside Steam's Flatpak, NVIDIA's variables moved an OpenGL test program from Intel to the RTX 4060, and `VK_LOADER_DRIVERS_SELECT=*nvidia*` also works inside Steam's `soldier` runtime container. Without it Vulkan still lists every GPU, so it is what makes choosing the integrated GPU stick.
+- The CLI and the window saved, changed and removed a choice on a copy of a real Steam folder.
+- Not checked: a real game started with saved options, Gaming Mode, AMD GPUs, or two GPUs from the same vendor, where `VK_LOADER_DRIVERS_SELECT` matches both. Two NVIDIA GPUs get the same variables, so they can't be told apart.
+
+**Not covered:** non-Steam shortcuts (binary `shortcuts.vdf`), Heroic, Lutris and Bottles.
+
+**Other repos:** `adamite-pkgs` requires `switcheroo-control` on branch `smarter-builds`. Its `blood_version` must move to 0.0.24 with the next toolkit release. Adamite's image installs only `adamite-toolkit`, so it also needs `adamite-toolkit-gui` for the page to reach users.
 
 ## Agent Nap
 

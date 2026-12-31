@@ -1,113 +1,444 @@
-/// The settings window: a sidebar of pages. Commands that change things open in a terminal,
-/// where their wizards and password prompts work.
+/// The settings window: a sidebar of pages behind a menu button, sized for fingers and styled after
+/// GTK 4's Adwaita. Apps install in the background, with a progress bar. Setting up plugins opens in
+/// a terminal, where its wizards and password prompts work.
 namespace adamite.gui
 
-@derive(Copy, Eq) pub enum Page { Apps, Wm }
+@derive(Copy, Eq) pub enum Page { Apps, Games, Wm }
 
-@derive(Copy, Eq) pub enum Msg { Show(Page), Refresh, Setup, Bazaar }
+/// `Install` and `Remove` hold a position in `adamite.APPS`, and `Choose` in the listed games and GPUs; no GPU
+/// means Automatic.
+@derive(Copy, Eq) pub enum Msg { Show(Page), Menu, Refresh, Setup, Install(u64), Remove(u64), Poll, CloseProblem, Choose { game: u64, gpu: Option<u64> } }
+
+// Narrower windows show the sidebar over the page, and only when asked for.
+const NARROW: f32 = 640.0
+const SIDEBAR: f32 = 250.0
+const TAP: f32 = 48.0
+// The header bar's sides are equally wide, so its title stays centered.
+const HEADER_SIDE: f32 = 100.0
+const CONTENT: f32 = 640.0
+const CONTENT_PAD: f32 = 18.0
+const GAP: f32 = 12.0
+const CARD_PAD: f32 = 14.0
+
+// Adwaita's dark colors.
+const BACKGROUND: u32 = 0x222226
+const SIDEBAR_BACKGROUND: u32 = 0x2E2E32
+const CARD: u32 = 0x343437
+const LINE: u32 = 0x454548
+const TEXT: u32 = 0xFFFFFF
+const DIM: u32 = 0xA7A7A9
+const ACCENT: u32 = 0x3584E4
+const SUCCESS: u32 = 0x78E9AB
+const ERROR: u32 = 0xFF938C
 
 pub struct State {
     page: Page
-    bazaar: bool
+    // The menu button was pressed: hides the sidebar in a wide window, opens it in a narrow one.
+    menu: bool
+    // In the order of `adamite.APPS`.
+    installed: Vec<bool>
+    // The image has its own Brave Origin.
+    has_brave: bool
     rows: Vec<adamite.Row>
+    steam: adamite.Games
     cli: str
     note: str
+    // The app being installed or removed. Only one at a time: two Nix commands would both rewrite
+    // the profile.
+    job: Option<Job> = .None
+    problem: Option<Problem> = .None
+    // Uploaded once the window is open, in the order of `adamite.APPS`, then the Nix and Flatpak logos.
+    icons: Vec<ui.ImageId> = []
 }
 
 /// Styles shared by the pages.
 @derive(Copy) struct Look {
-    title: ui.StyleId
-    muted: ui.StyleId
+    heading: ui.StyleId
+    text: ui.StyleId
+    dim: ui.StyleId
     good: ui.StyleId
     bad: ui.StyleId
     card: ui.StyleId
 }
 
+/// `Flat` has no background until touched. `On` is the picked one of several. `Nav` and `NavOn` are
+/// the same for the sidebar, whose labels start at the left. `Off` can't be pressed.
+@derive(Copy, Eq) enum Kind { Flat, Raised, On, Suggested, Nav, NavOn, Off }
+
+priv fn rgb(c: u32) -> ui.Color { ui.Color.from_rgb(c, 1.0) }
+
 pub fn draw(s: State, mut v: ui.View<Msg>) {
-    let t = ui.Theme.dark()
-    let root = v.style(ui.Style { bg: .Some(t.bg) })
-    let side = v.style(ui.Style { bg: .Some(t.surface), pad: ui.Insets.all(12.0) })
-    let main = v.style(ui.Style { pad: ui.Insets.all(24.0) })
+    let root = v.style(ui.Style { bg: .Some(rgb(BACKGROUND)) })
+    let body = ui.Font.sized(14.0, ui.FACE_REGULAR)
     let look = Look {
-        title: v.style(ui.Style { font: ui.Font.sized(20.0, ui.FACE_SEMIBOLD) })
-        muted: v.style(ui.Style { color: .Some(t.muted) })
-        good: v.style(ui.Style { color: .Some(ui.Color.from_rgb(0x5FD38D, 1.0)) })
-        bad: v.style(ui.Style { color: .Some(ui.Color.from_rgb(0xFF6B6B, 1.0)) })
-        card: v.style(ui.Style { radius: 12.0, bg: .Some(t.surface), pad: ui.Insets.all(14.0) })
+        heading: v.style(ui.Style { font: ui.Font.sized(15.0, ui.FACE_BOLD), color: .Some(rgb(TEXT)) })
+        text: v.style(ui.Style { font: ui.Font.sized(15.0, ui.FACE_REGULAR), color: .Some(rgb(TEXT)) })
+        dim: v.style(ui.Style { font: body, color: .Some(rgb(DIM)) })
+        good: v.style(ui.Style { font: body, color: .Some(rgb(SUCCESS)) })
+        bad: v.style(ui.Style { font: body, color: .Some(rgb(ERROR)) })
+        card: v.style(ui.Style { radius: 12.0, bg: .Some(rgb(CARD)) })
     }
-    v.row("root", ui.Box { h: .Fill, style: root }) { mut v =>
-        v.col("nav", ui.Box { w: .Fixed(190.0), h: .Fill, gap: 6.0, style: side }) { mut v =>
-            nav(mut v, "apps", "Apps", .Apps, s.page)
-            nav(mut v, "wm", "Window manager", .Wm, s.page)
-        }
-        v.col("page", ui.Box { h: .Fill, gap: 16.0, style: main }) { mut v =>
-            match s.page {
-                .Apps => apps_page(s, mut v, look)
-                .Wm => wm_page(s, mut v, look)
+    let narrow = v.width() < NARROW
+    v.stack("root", ui.Box { h: .Fill, style: root }) { mut v =>
+        v.row("window", ui.Box { h: .Fill }) { mut v =>
+            if !narrow && !s.menu { sidebar(mut v, "nav", s.page) }
+            v.col("page", ui.Box { h: .Fill }) { mut v =>
+                v.row("top", ui.Box { align: .Center, pad: ui.Insets.all(6.0) }) { mut v =>
+                    v.row("start", ui.Box { w: .Fixed { pt: HEADER_SIDE } }) { mut v => menu_button(mut v) }
+                    v.text_box("title", page_name(s.page), .Fill, .Hug, title_style(mut v))
+                    v.row("end", ui.Box { w: .Fixed { pt: HEADER_SIDE }, justify: .End }) { mut v =>
+                        button(mut v, "refresh", "Refresh", .Hug, TAP, .Flat, .Refresh)
+                    }
+                }
+                v.scroll("list", ui.Box { h: .Fill }) { mut v =>
+                    // Like AdwClamp: lines stay short in a wide window.
+                    v.row("clamp", ui.Box { justify: .Center }) { mut v =>
+                        v.col("content", ui.Box { max_w: CONTENT, gap: GAP, pad: ui.Insets.xy(CONTENT_PAD, 12.0) }) { mut v =>
+                            match s.page {
+                                .Apps => apps_page(s, mut v, look)
+                                .Games => games_page(s, mut v, look)
+                                .Wm => wm_page(s, mut v, look)
+                            }
+                        }
+                    }
+                }
+                if !s.note.is_empty() { toast(mut v, s.note) }
             }
-            if !s.note.is_empty() { v.text("note", s.note, look.muted) }
+        }
+        if narrow && s.menu { drawer(mut v, s.page) }
+        if s.problem is .Some(problem) { problem_window(mut v, problem, look) }
+    }
+}
+
+priv fn title_style(mut v: ui.View<Msg>) -> ui.StyleId {
+    v.style(ui.Style { font: ui.Font.aligned(15.0, ui.FACE_BOLD, .Center), color: .Some(rgb(TEXT)) })
+}
+
+/// What an action did or why it could not, at the bottom of the page.
+priv fn toast(mut v: ui.View<Msg>, note: str) {
+    let style = v.style(ui.Style { radius: 12.0, bg: .Some(rgb(LINE)), pad: ui.Insets.xy(18.0, 14.0) })
+    let text = v.style(ui.Style { font: ui.Font.sized(14.0, ui.FACE_REGULAR), color: .Some(rgb(TEXT)) })
+    v.row("toast", ui.Box { pad: ui.Insets.all(12.0) }) { mut v =>
+        v.row("box", ui.Box { style }) { mut v => v.text("note", note, text) }
+    }
+}
+
+priv fn sidebar(mut v: ui.View<Msg>, key: str, current: Page) {
+    let style = v.style(ui.Style { bg: .Some(rgb(SIDEBAR_BACKGROUND)), pad: ui.Insets.all(6.0) })
+    v.col(key, ui.Box { w: .Fixed { pt: SIDEBAR }, h: .Fill, gap: 2.0, style }) { mut v =>
+        v.row("name", ui.Box { h: .Fixed { pt: TAP }, align: .Center }) { mut v =>
+            v.text_box("title", "Adamite Toolkit", .Fill, .Hug, title_style(mut v))
+        }
+        for (item, page) in [("apps", Page.Apps), ("games", Page.Games), ("wm", Page.Wm)] {
+            button(mut v, item, page_name(page), .Fill, TAP, if page == current { .NavOn } else { .Nav }, .Show(page))
         }
     }
 }
 
-priv fn nav(mut v: ui.View<Msg>, key: str, label: str, page: Page, current: Page) {
-    let style = ui.kit.ButtonStyle { kind: if page == current { .Primary } else { .Secondary }, fill: true }
-    ui.kit.button(mut v, key, label, style, .Dark, .Show(page))
+/// The sidebar over the page. Touching the page or pressing Escape closes it.
+priv fn drawer(mut v: ui.View<Msg>, current: Page) {
+    let shade = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(ui.Color.from_rgb(0x000000, 0.5)) })
+    v.stack("drawer", ui.Box { w: .Fill, h: .Fill, style: shade }) { mut v =>
+        v.rect("backdrop", ui.Box { w: .Fill, h: .Fill })
+        v.on_click(.Menu)
+        v.decorative()
+        let raised = v.style(ui.Style { overlay: true, blocks_input: true })
+        v.row("panel", ui.Box { w: .Fixed { pt: SIDEBAR }, h: .Fill, style: raised }) { mut v =>
+            v.describe_dialog()
+            v.key(.Escape, ui.Mods {}, .Menu)
+            sidebar(mut v, "nav", current)
+        }
+    }
 }
 
+/// Why an app could not be installed or removed, over everything else.
+priv fn problem_window(mut v: ui.View<Msg>, problem: Problem, look: Look) {
+    let shade = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(ui.Color.from_rgb(0x000000, 0.5)) })
+    v.stack("problem", ui.Box { w: .Fill, h: .Fill, style: shade }) { mut v =>
+        v.rect("backdrop", ui.Box { w: .Fill, h: .Fill })
+        v.on_click(.CloseProblem)
+        v.decorative()
+        v.col("center", ui.Box { h: .Fill, align: .Center, justify: .Center, pad: ui.Insets.all(18.0) }) { mut v =>
+            let raised = v.style(ui.Style { overlay: true, blocks_input: true, radius: 15.0, bg: .Some(rgb(SIDEBAR_BACKGROUND)), pad: ui.Insets.all(24.0) })
+            v.col("panel", ui.Box { max_w: 460.0, gap: 18.0, style: raised }) { mut v =>
+                v.describe_dialog()
+                v.key(.Escape, ui.Mods {}, .CloseProblem)
+                v.text_box("title", problem.title, .Fill, .Hug, title_style(mut v))
+                v.scroll("scroll", ui.Box { max_h: 260.0 }) { mut v => v.text("why", problem.why, look.dim) }
+                button(mut v, "close", "Close", .Fill, TAP, .Raised, .CloseProblem)
+            }
+        }
+    }
+}
+
+priv fn page_name(page: Page) -> str {
+    match page {
+        .Apps => "Apps"
+        .Games => "Games"
+        .Wm => "Window manager"
+    }
+}
+
+/// Like `ui.kit.button`, but GTK's look, and high enough for a finger.
+priv fn button(mut v: ui.View<Msg>, key: str, label: str, w: ui.Sizing, h: f32, kind: Kind, msg: Msg) {
+    let white = rgb(TEXT)
+    let (bg, hover, pressed) = match kind {
+        // Blending here is linear, so white this faint looks like GTK's 5% and 10%.
+        .Flat | .Nav => (ui.Color.clear(), white.with_alpha(0.012), white.with_alpha(0.03))
+        .Raised => (rgb(0x48484B), rgb(0x515154), rgb(0x5E5E61))
+        .On | .NavOn => (rgb(0x47474B), rgb(0x505054), rgb(0x5A5A5E))
+        .Suggested => (rgb(ACCENT), rgb(0x4990E7), rgb(0x2A6AB7))
+        .Off => (rgb(0x3C3C3F), rgb(0x3C3C3F), rgb(0x3C3C3F))
+    }
+    let nav = kind == .Nav || kind == .NavOn
+    let face = if nav || kind == .Flat { ui.FACE_MEDIUM } else { ui.FACE_BOLD }
+    let style = v.style(ui.Style {
+        font: ui.Font.aligned(15.0, face, if nav { .Left } else { .Center })
+        bg: .Some(bg)
+        hover_bg: .Some(hover)
+        pressed_bg: .Some(pressed)
+        color: .Some(if kind == .Off { rgb(DIM) } else { white })
+        radius: 9.0
+        // Text starts at the top of its box; its line is about 22 high.
+        pad: ui.Insets.xy(16.0, (h - 22.0) / 2.0)
+        focus_for: v.scope_id().child(key)
+    })
+    v.button_box(key, label, w, .Fixed { pt: h }, style, msg)
+    if kind == .Off { v.describe(ui.DISABLED, "") }
+}
+
+/// Three drawn bars, so it needs no icon font.
+priv fn menu_button(mut v: ui.View<Msg>) {
+    let bar = v.style(ui.Style { bg: .Some(rgb(TEXT)), radius: 1.0 })
+    let hidden = v.style(ui.Style {
+        font: ui.Font.sized(0.0, 0)
+        bg: .Some(ui.Color.clear())
+        hover_bg: .Some(rgb(TEXT).with_alpha(0.012))
+        pressed_bg: .Some(rgb(TEXT).with_alpha(0.03))
+        radius: 9.0
+        focus_for: v.scope_id().child("menu").child("action")
+    })
+    v.stack("menu", ui.Box.fixed(TAP, TAP)) { mut v =>
+        v.button_box("action", "Menu", .Fill, .Fill, hidden, .Menu)
+        v.col("bars", ui.Box { h: .Fill, gap: 4.0, pad: ui.Insets.xy(16.0, 17.0) }) { mut v =>
+            v.decorative()
+            v.rect("a", ui.Box { h: .Fixed { pt: 2.0 }, style: bar })
+            v.rect("b", ui.Box { h: .Fixed { pt: 2.0 }, style: bar })
+            v.rect("c", ui.Box { h: .Fixed { pt: 2.0 }, style: bar })
+        }
+    }
+}
+
+/// A grid of 3:4 cards.
 priv fn apps_page(s: State, mut v: ui.View<Msg>, look: Look) {
-    v.text("title", "Apps", look.title)
-    v.scroll("list", ui.Box { h: .Fill, gap: 8.0 }) { mut v =>
-        v.row("bazaar", ui.Box { style: look.card, gap: 12.0, align: .Center }) { mut v =>
-            v.col("about", ui.Box { gap: 4.0 }) { mut v =>
-                v.label("Bazaar")
-                v.text("what", "App store for Flathub, installed for every user", look.muted)
-                if s.bazaar { v.text("state", "Installed", look.good) }
+    let page = if v.width() < NARROW || s.menu { v.width() } else { v.width() - SIDEBAR }
+    let content = std.num.min<f32>(page, CONTENT) - 2.0 * CONTENT_PAD
+    let (columns, cols): (f32, Vec<ui.GridTrack>) = if content < 480.0 {
+        (2.0, [.Fr { n: 1.0 }, .Fr { n: 1.0 }])
+    } else {
+        (3.0, [.Fr { n: 1.0 }, .Fr { n: 1.0 }, .Fr { n: 1.0 }])
+    }
+    let width = (content - GAP * (columns - 1.0)) / columns
+    let title = title_style(mut v)
+    let note = v.style(ui.Style { font: ui.Font.aligned(13.0, ui.FACE_REGULAR, .Center), color: .Some(rgb(DIM)) })
+    v.grid("apps", ui.Box { gap: GAP }, cols.view_of()) { mut v =>
+        for i in 0..adamite.APPS.len() {
+            let app = adamite.APPS[i]
+            let flatpak = app.id == "bazaar"
+            let logo = adamite.APPS.len() + if flatpak { 1 } else { 0 }
+            v.col_ix(i, ui.Box { h: .Fixed { pt: width * 4.0 / 3.0 }, style: look.card, pad: ui.Insets.all(CARD_PAD) }) { mut v =>
+                v.stack("top", ui.Box { h: .Fill }) { mut v =>
+                    // From the top, so the icons line up whether or not there is a note.
+                    v.col("about", ui.Box { h: .Fill, gap: 6.0, align: .Center, pad: ui.Insets.xy(0.0, 12.0) }) { mut v =>
+                        let size = std.num.min<f32>(96.0, width / 2.0)
+                        if i < s.icons.len() {
+                            v.image("icon", ui.Size { w: size, h: size }, s.icons[i])
+                            v.decorative()
+                        }
+                        v.text_box("name", app.name, .Fill, .Hug, title)
+                        if app.id == "brave-origin" && s.has_brave { v.text_box("included", "Included in Adamite", .Fill, .Hug, note) }
+                    }
+                    if logo < s.icons.len() {
+                        v.row("source", ui.Box { justify: .End }) { mut v =>
+                            v.image("logo", ui.Size { w: 20.0, h: 20.0 }, s.icons[logo])
+                            v.describe_image(if flatpak { "From Flatpak" } else { "From Nix" })
+                        }
+                    }
+                }
+                if s.job is .Some(job) && job.app == i {
+                    progress(mut v, job, width - 2.0 * CARD_PAD, look)
+                } else if s.installed[i] {
+                    button(mut v, "remove", "Remove", .Fill, TAP, if s.job.is_some() { .Off } else { .Raised }, .Remove(i))
+                } else {
+                    button(mut v, "install", "Install", .Fill, TAP, if s.job.is_some() { .Off } else { .Suggested }, .Install(i))
+                }
             }
-            let label = if s.bazaar { "Update" } else { "Install" }
-            ui.kit.button(mut v, "install", label, ui.kit.ButtonStyle { kind: .Primary }, .Dark, .Bazaar)
         }
     }
-    v.row("actions", ui.Box { gap: 8.0 }) { mut v =>
-        ui.kit.button(mut v, "refresh", "Refresh", ui.kit.ButtonStyle { kind: .Secondary }, .Dark, .Refresh)
+}
+
+/// Stands where the button was, and is as high.
+priv fn progress(mut v: ui.View<Msg>, job: Job, width: f32, look: Look) {
+    let track = v.style(ui.Style { radius: 3.0, bg: .Some(rgb(LINE)) })
+    let fill = v.style(ui.Style { radius: 3.0, bg: .Some(rgb(ACCENT)) })
+    let doing = if job.remove { "Removing" } else { "Installing" }
+    let percent = (job.done * 100.0).to_u64()
+    v.col("progress", ui.Box { h: .Fixed { pt: TAP }, gap: 8.0, justify: .Center }) { mut v =>
+        v.text("doing", if percent > 0 { "$doing $percent%" } else { "$doing…" }, look.dim)
+        v.row("bar", ui.Box { h: .Fixed { pt: 6.0 }, style: track }) { mut v =>
+            v.describe_range(job.done, 0.0, 1.0)
+            v.rect("done", ui.Box { w: .Fixed { pt: width * job.done }, h: .Fill, style: fill })
+        }
     }
+}
+
+priv fn games_page(s: State, mut v: ui.View<Msg>, look: Look) {
+    v.text("section", "Graphics card", look.heading)
+    v.text("help", "Choose the GPU each Steam game uses. Quit Steam before changing one.", look.dim)
+    if s.steam.gpus.is_empty() { v.text("gpus", adamite.NO_GPUS, look.bad) }
+    let group = v.style(ui.Style { radius: 12.0, bg: .Some(rgb(BACKGROUND)), pad: ui.Insets.all(3.0) })
+    for i in 0..s.steam.games.len() {
+        v.col_ix(i, ui.Box { style: look.card, gap: 12.0, pad: ui.Insets.all(14.0) }) { mut v =>
+            let choice = s.steam.games[i].choice.clone()
+            let missing = choice is .Other(_)
+            v.col("about", ui.Box { gap: 3.0 }) { mut v =>
+                v.text("name", s.steam.games[i].name, look.text)
+                v.text("uses", "Uses ${adamite.choice_text(choice, s.steam.gpus)}", if missing { look.bad } else { look.dim })
+            }
+            // Side by side only when they surely fit.
+            let stacked = v.width() < 860.0 || s.steam.gpus.len() > 2
+            let w: ui.Sizing = if stacked { .Fill } else { .Hug }
+            let box = ui.Box { w, gap: 3.0, style: group }
+            let choices = if stacked { v.open_col("choices", box) } else { v.open_row("choices", box) }
+            defer v.end(move choices)
+            button(mut v, "auto", "Automatic", w, TAP, if choice is .Auto { .On } else { .Flat }, .Choose { game: i, gpu: .None })
+            for g in 0..s.steam.gpus.len() {
+                let on = choice is .Gpu(n) && n == g
+                button(mut v, "gpu$g", short_name(s.steam.gpus[g].name), w, TAP, if on { .On } else { .Flat }, .Choose { game: i, gpu: .Some(g) })
+            }
+        }
+    }
+}
+
+/// "NVIDIA Corporation AD107M [GeForce RTX 4060]" -> "GeForce RTX 4060"
+priv fn short_name(name: str) -> str {
+    let open = (try name.find("[")).ok() ?? return name.clone()
+    if !name.ends_with("]") { return name.clone() }
+    name[open + 1..name.len() - 1].clone()
 }
 
 priv fn wm_page(s: State, mut v: ui.View<Msg>, look: Look) {
-    v.text("title", "Window manager", look.title)
-    v.text("section", "Hyprland plugins", look.muted)
-    v.scroll("checks", ui.Box { h: .Fill, gap: 8.0 }) { mut v =>
+    v.text("section", "Hyprland plugins", look.heading)
+    let line = v.style(ui.Style { bg: .Some(rgb(LINE)) })
+    v.col("checks", ui.Box { style: look.card }) { mut v =>
         for i in 0..s.rows.len() {
-            v.col_ix(i, ui.Box { style: look.card, gap: 4.0 }) { mut v =>
-                let mark = if s.rows[i].ok { "OK" } else { "FAIL" }
-                v.text("name", "$mark  ${s.rows[i].name}", if s.rows[i].ok { look.good } else { look.bad })
-                v.text("detail", s.rows[i].detail, look.muted)
+            v.col_ix(i, ui.Box {}) { mut v =>
+                if i > 0 { v.rect("line", ui.Box { h: .Fixed { pt: 1.0 }, style: line }) }
+                v.row("row", ui.Box { gap: 12.0, align: .Center, pad: ui.Insets.all(14.0) }) { mut v =>
+                    v.col("about", ui.Box { gap: 3.0 }) { mut v =>
+                        v.text("name", s.rows[i].name, look.text)
+                        v.text("detail", s.rows[i].detail, look.dim)
+                    }
+                    v.text_box("state", if s.rows[i].ok { "OK" } else { "Failed" }, .Hug, .Hug, if s.rows[i].ok { look.good } else { look.bad })
+                }
             }
         }
     }
-    v.row("actions", ui.Box { gap: 8.0 }) { mut v =>
-        ui.kit.button(mut v, "refresh", "Check again", ui.kit.ButtonStyle { kind: .Secondary }, .Dark, .Refresh)
-        ui.kit.button(mut v, "setup", "Set up", ui.kit.ButtonStyle { kind: .Primary }, .Dark, .Setup)
-    }
+    button(mut v, "setup", "Set Up", .Fill, TAP, .Suggested, .Setup)
 }
 
-priv fn on(mut s: State, move msg: Msg) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+priv fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
     // shortcut: the window stops redrawing while the checks run, move them to a task if
     // entering the Space gets slow enough to notice
     match msg {
         .Show(page) => {
             s.page = page
+            // Closes the sidebar where it covers the page; in a wide window it is already false.
+            s.menu = false
             s.note = ""
             // The checks enter the Space, so they wait until their page is first opened.
             if page == .Wm && s.rows.is_empty() { s.rows = adamite.checks() }
+            if page == .Games { load_games(mut s) }
         }
+        .Menu => s.menu = !s.menu
         .Refresh => {
-            if s.page == .Wm { s.rows = adamite.checks() } else { s.bazaar = adamite.bazaar_installed() }
             s.note = ""
+            match s.page {
+                .Apps => s.installed = adamite.apps_installed()
+                .Games => load_games(mut s)
+                .Wm => s.rows = adamite.checks()
+            }
         }
         .Setup => s.note = open_terminal([s.cli.clone(), "setup", "hyprpm"])
-        .Bazaar => s.note = open_terminal([s.cli.clone(), "install", "bazaar"])
+        .Install(i) => begin(mut s, i, false, mut cmds)
+        .Remove(i) => begin(mut s, i, true, mut cmds)
+        .Poll => poll(mut s, mut cmds)
+        .CloseProblem => s.problem = .None
+        .Choose { game, gpu } => {
+            let env: Vec<str> = if gpu is .Some(g) { s.steam.gpus[g].env.clone() } else { [] }
+            s.note = ""
+            try {
+                adamite.choose_gpu(s.steam.games[game].appid, env)?
+                load_games(mut s)
+            } catch {
+                adamite.Failure { why } => s.note = why
+            }
+        }
     }
+}
+
+priv fn begin(mut s: State, app: u64, remove: bool, mut cmds: ui.Cmds<Msg>) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    if s.job.is_some() { return }
+    try {
+        s.job = .Some(start_job(app, remove)?)
+        cmds.after(std.time.millis(POLL_MS), .Poll)
+    } catch {
+        adamite.Failure { why } => s.problem = .Some(problem_of(app, remove, why))
+    }
+}
+
+/// Moves the progress bar, or ends the job once its command has.
+priv fn poll(mut s: State, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs, std.sys.Process } {
+    let .Some(job) = s.job.take() else { return }
+    try {
+        read_log(mut job)?
+    } catch {
+        e => {
+            job.why = "Can't read ${job.log}: ${e}"
+            job.exit = .Some(1)
+        }
+    }
+    let .Some(code) = job.exit else {
+        s.job = .Some(move job)
+        cmds.after(std.time.millis(POLL_MS), .Poll)
+        return
+    }
+    let _ = try std.sys.Fs.remove(job.log)
+    s.installed = adamite.apps_installed()
+    if code != 0 {
+        let why = if job.why.is_empty() { "The command ended with exit status $code." } else { job.why.trim().clone() }
+        s.problem = .Some(problem_of(job.app, job.remove, why))
+    }
+}
+
+priv fn problem_of(app: u64, remove: bool, why: str) -> Problem {
+    Problem { title: "Could not ${if remove { "remove" } else { "install" }} ${adamite.APPS[app].name}", why: why.clone() }
+}
+
+priv fn load_games(mut s: State) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    try {
+        s.steam = adamite.steam_games()?
+        if s.steam.games.is_empty() { s.note = "No Steam games installed." }
+    } catch {
+        adamite.Failure { why } => {
+            s.steam = no_games()
+            s.note = why
+        }
+    }
+}
+
+priv fn no_games() -> adamite.Games {
+    adamite.Games { gpus: [], games: [] }
 }
 
 /// Starts `argv` in a terminal that outlives this window, and returns what to tell the user.
@@ -117,24 +448,30 @@ priv fn open_terminal(argv: [str]) -> str needs { std.sys.Process } {
     std.sys.arg(mut cmd, "--hold")
     for a in argv { std.sys.arg(mut cmd, a) }
     try {
-        let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions {
-            stdin: .Null,
-            stdout: .Null,
-            stderr: .Null,
-            own_group: true,
-            reset_sigpipe: true,
-            detached: true,
-        })?
-        match move child.detach() {
-            .Ok(_) => "Follow along in the terminal, then refresh this page."
-            .Err(failed) => {
-                let std.sys.IoDetachError { child, error } = move failed
-                child.abort()
-                "Could not leave the terminal running on its own: ${error}"
-            }
-        }
+        spawn_detached(cmd)?
+        "Follow along in the terminal, then refresh this page."
     } catch {
         e => "Could not open foot: ${e}"
+    }
+}
+
+/// Starts `cmd` so that it outlives this window.
+priv fn spawn_detached(cmd: std.sys.Command) needs { std.sys.Process } fails { std.sys.IoError } {
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions {
+        stdin: .Null,
+        stdout: .Null,
+        stderr: .Null,
+        own_group: true,
+        reset_sigpipe: true,
+        detached: true,
+    })?
+    match move child.detach() {
+        .Ok(_) => {}
+        .Err(failed) => {
+            let std.sys.IoDetachError { child, error } = move failed
+            child.abort()
+            fail error
+        }
     }
 }
 
@@ -150,12 +487,41 @@ priv fn cli_path() -> str needs { std.sys.Process } {
 }
 
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
-    let state = State { page: .Apps, bazaar: adamite.bazaar_installed(), rows: [], cli: cli_path(), note: "" }
-    let code = provide { ui.WindowHost } {
-        ui.app.run("Adamite Toolkit", 780.0, 640.0, move state, draw, { (mut s: State, move msg: Msg, mut _cmds: ui.Cmds<Msg>) -> () => on(mut s, move msg) })
-    }
+    let state = State { page: .Apps, menu: false, installed: adamite.apps_installed(), has_brave: (try std.sys.Fs.exists("/usr/bin/brave-origin")).ok() ?? false, rows: [], steam: no_games(), cli: cli_path(), note: "" }
+    let code = provide { ui.WindowHost } { show(mut state) }
     if code != 0 {
         std.sys.Stdio.eprintln("adamite-gui: could not open a window")
     }
     code
+}
+
+/// Like `ui.app.run`, which has no way to upload images.
+priv fn show(mut s: State) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, ui.WindowHost } {
+    let r = ui.app.Runner.open<ui.app.Main, Msg>()
+    defer r.close()
+    r.sh.window(ui.app.MAIN, "Adamite Toolkit", 860.0, 640.0)
+    r.reconcile_windows()
+    if !r.with_window(ui.app.MAIN, { mut w => s.icons = upload_icons(mut w) }) { return 2 }
+    while r.next(
+        mut s,
+        { _s, mut sh => sh.window(ui.app.MAIN, "Adamite Toolkit", 860.0, 640.0) },
+        { _id, s, mut v => draw(s, mut v) },
+        { mut s, move msg, mut cmds => on(mut s, move msg, mut cmds) },
+    ) {}
+    0
+}
+
+/// The icons are `gui/icons/*.png`, twice their size on screen: 192 pixels wide for apps, 40 for the logos. tools/build-gui.sh
+/// turns them into these base64 constants.
+priv fn upload_icons(mut w: ui.Window) -> Vec<ui.ImageId> needs { ui.WindowHost } {
+    let ids: Vec<ui.ImageId> = []
+    for png in [BAZAAR_ICON, VSCODE_ICON, BRAVE_ORIGIN_ICON, CODE_CURSOR_ICON, INTELLIJ_IDEA_ICON, PYCHARM_ICON, ANDROID_STUDIO_ICON, GITHUB_DESKTOP_ICON, NIX_ICON, FLATPAK_ICON] {
+        // The files are part of this program, so one that can't be read only leaves a gap.
+        ids.push(try {
+            let bytes = std.enc.base64_decode_vec(std.bytes.of_str(png).view_of(), .Standard)?
+            let icon = image.decode(bytes.view_of(), image.Caps {})?
+            w.upload_image(icon.pixels.view_of(), icon.w.to_u64(), icon.h.to_u64())
+        } catch { _ => ui.ImageId.none() })
+    }
+    ids
 }

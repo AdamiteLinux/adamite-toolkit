@@ -1,0 +1,36 @@
+namespace adamite.gui
+
+fn read_all(log: str) -> Job {
+    let job = Job { app: 0, remove: false, log: "" }
+    for line in log.lines() { read_line(mut job, line) }
+    job
+}
+
+test "the apps page follows Flatpak's progress" {
+    let job = read_all("Looking for matches…\n 1.\t   \torg.x\tstable\ti\tflathub\t< 149.4 MB\nInstalling 2/4… ██  50%  16.8 MB/s  00:06")
+    assert (job.done * 1000.0).to_u64() == 375
+    assert job.exit.is_none() && job.why.is_empty()
+    let one = read_all("Installing… ██  60%  14.0 MB/s\nadamite-exit 0")
+    assert (one.done * 100.0).to_u64() == 60 && one.exit is .Some(0)
+}
+
+test "the apps page shows Flatpak's error" {
+    let job = read_all("Looking for matches…\nerror: Nothing matches x in remote flathub\n\nadamite-exit 1")
+    assert job.why.trim() == "error: Nothing matches x in remote flathub"
+    assert job.exit is .Some(1)
+}
+
+test "the apps page follows Nix's downloads and builds" {
+    let copy = r#"@nix {"action":"start","id":7,"level":3,"parent":0,"text":"copying","type":100}
+@nix {"action":"start","id":8,"level":0,"parent":0,"text":"","type":104}
+@nix {"action":"result","fields":[100,400],"id":3,"type":106}
+@nix {"action":"result","fields":[100,400,0,0],"id":7,"type":105}"#
+    assert (read_all(copy).done * 100.0).to_u64() == 25
+    let build = "$copy\n${r#"@nix {"action":"result","fields":[3,4,1,0],"id":8,"type":105}"#}"
+    assert (read_all(build).done * 100.0).to_u64() == 50
+}
+
+test "the apps page shows Nix's error without colors" {
+    let job = read_all("${r#"@nix {"action":"msg","level":1,"msg":"warning: x"}"#}\n${r#"@nix {"action":"msg","level":0,"msg":"\u001b[31;1merror:\u001b[0m no \u001b[35;1m'x'\u001b[0m"}"#}\nadamite-exit 1")
+    assert job.why.trim() == "error: no 'x'"
+}

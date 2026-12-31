@@ -4,6 +4,7 @@ Package {
     entry: "adamite.gui.main"
     deps: [
         Dep { name: "adamite" },
+        Dep { name: "image" },
         Dep { name: "ui", allow_ffi: true },
         Dep { name: "ui.app", allow_ffi: true },
     ]

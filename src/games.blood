@@ -1,0 +1,443 @@
+/// Which GPU each installed Steam game uses, saved as variables in the game's launch options.
+namespace adamite
+
+const STEAM: str = "com.valvesoftware.Steam"
+const STEAM_DIR: str = ".var/app/com.valvesoftware.Steam/.local/share/Steam"
+const COMMAND: str = "%command%"
+// A SteamID64 is this plus the account number that names the userdata folder.
+const STEAM_ID_BASE: u64 = 76561197960265728
+
+/// A GPU, and the `NAME=value` variables that make a program use it.
+pub struct Gpu {
+    name: str
+    env: Vec<str>
+}
+
+/// `Gpu` is a position in the GPU list. `Other` holds variables that match no connected GPU.
+pub enum Choice { Auto, Gpu(u64), Other(str) }
+
+pub struct Game {
+    appid: str
+    name: str
+    choice: Choice
+}
+
+pub struct Games {
+    gpus: Vec<Gpu>
+    games: Vec<Game>
+}
+
+/// The connected GPUs and the installed Steam games. Read-only.
+pub fn steam_games() -> Games needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Failure } {
+    let steam = steam_dir()?
+    // Without switcheroo-control the list is empty, and a saved choice can still be removed.
+    let gpus = parse_gpus((try run(["switcherooctl", "list"])).ok() ?? "")
+    let config = parse_vdf(read_steam(local_config(steam)?)?)?
+    let folders: Vec<str> = [steam.clone()]
+    let libraries = parse_vdf(read_steam(std.path.join(steam, "config/libraryfolders.vdf"))?)?
+    for i in 0..libraries.len() {
+        if !libraries[i].block && libraries[i].key == "path" { folders.push(libraries[i].value.clone()) }
+    }
+    let games: Vec<Game> = []
+    for folder in folders {
+        let apps = std.path.join(folder, "steamapps")
+        // A library on a drive that is not connected has no folder to list.
+        let entries = (try std.sys.Fs.list(apps)).ok() ?? []
+        for entry in entries {
+            if !entry.name.starts_with("appmanifest_") || !entry.name.ends_with(".acf") { continue }
+            // One damaged manifest must not hide the other games.
+            let manifest = (try parse_vdf((try read_steam(std.path.join(apps, entry.name))).ok() ?? "")).ok() ?? continue
+            let appid = vdf_value(manifest, ["AppState", "appid"]) ?? ""
+            let name = vdf_value(manifest, ["AppState", "name"]) ?? ""
+            // Steam's own folder is usually listed as a library too.
+            let seen = false
+            for game in games { if game.appid == appid { seen = true } }
+            if appid.is_empty() || seen || is_steam_tool(name) { continue }
+            let choice = choice_of(launch_options(config, appid), gpus)
+            games.push(Game { appid, name, choice })
+        }
+    }
+    games.sort_by { a, b => a.name.cmp(b.name) }
+    Games { gpus, games }
+}
+
+/// Makes a game use the GPU that `env` selects; an empty `env` goes back to Automatic.
+pub fn choose_gpu(appid: str, env: [str]) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Failure } {
+    let path = local_config(steam_dir()?)?
+    // Steam keeps this file in memory and would overwrite the change.
+    for app in run(["flatpak", "ps", "--columns=application"])?.lines() {
+        if app.trim() == STEAM { fail Failure { why: "Steam is running. Quit it, then choose again" } }
+    }
+    let text = read_steam(path)?
+    let old = launch_options(parse_vdf(text)?, appid)
+    let new = with_gpu(old, env)?
+    if new == old { return }
+    let edited = set_launch_options(text, appid, new)?
+    try {
+        std.sys.write_text("$path.adamite-backup", text)?
+        std.sys.write_text(path, edited)?
+    } catch {
+        e => fail Failure { why: "can't save $path: ${e}" }
+    }
+}
+
+/// `adamite games`: lists the GPUs and what each game uses.
+priv fn list_games() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    try {
+        let found = steam_games()?
+        say("GPUs:")
+        for i in 0..found.gpus.len() { say("  $i  ${found.gpus[i].name}") }
+        if found.gpus.is_empty() { say("  $NO_GPUS") }
+        say("\nGames:")
+        for game in found.games { say("  ${game.appid}  ${game.name}: ${choice_text(game.choice, found.gpus)}") }
+        if found.games.is_empty() { say("  none installed") }
+        0
+    } catch {
+        Failure { why } => {
+            std.sys.Stdio.eprintln("adamite: $why")
+            1
+        }
+    }
+}
+
+/// `adamite games APPID auto|GPU`, with the GPU's number from `adamite games`.
+priv fn set_game(appid: str, gpu: str) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    try {
+        let found = steam_games()?
+        let env: Vec<str> = []
+        if gpu != "auto" {
+            let n = (try std.num.parse_u64(gpu)).ok() ?? std.u64.MAX
+            if n >= found.gpus.len() { fail Failure { why: "no GPU '$gpu'. `adamite games` lists them" } }
+            env = found.gpus[n].env.clone()
+        }
+        for game in found.games {
+            if game.appid == appid {
+                choose_gpu(appid, env)?
+                say("ok    ${game.name}: ${if gpu == "auto" { "Automatic" } else { "GPU $gpu" }}")
+                return 0
+            }
+        }
+        fail Failure { why: "no installed game '$appid'. `adamite games` lists them" }
+    } catch {
+        Failure { why } => {
+            std.sys.Stdio.eprintln("adamite: $why")
+            1
+        }
+    }
+}
+
+pub const NO_GPUS: str = "No GPUs found. Check that switcheroo-control is installed and its service is running"
+
+pub fn choice_text(choice: Choice, gpus: [Gpu]) -> str {
+    match choice {
+        .Auto => "Automatic"
+        .Gpu(i) => gpus[i].name.clone()
+        .Other(vars) => "a GPU that is not connected, or variables set by hand ($vars)"
+    }
+}
+
+/// Reads `switcherooctl list`. A GPU without variables can't be chosen, so it is left out.
+priv fn parse_gpus(out: str) -> Vec<Gpu> {
+    let gpus: Vec<Gpu> = []
+    let name = ""
+    for line in out.lines() {
+        let at = (try line.find(":")).ok() ?? continue
+        let value = line[at + 1..line.len()].trim()
+        match line[0..at].trim() {
+            "Name" => name = value.clone()
+            "Environment" => {
+                if !value.is_empty() { gpus.push(Gpu { name: name.clone(), env: value.split(" ") }) }
+            }
+            _ => {}
+        }
+    }
+    gpus
+}
+
+/// Compatibility tools and runtimes, which Steam installs like games.
+priv fn is_steam_tool(name: str) -> bool {
+    if name.starts_with("Steam Linux Runtime") || name.starts_with("Steamworks Common") { return true }
+    if !name.starts_with("Proton ") { return false }
+    let rest = name[7..name.len()]
+    for word in ["Experimental", "Hotfix", "Next", "EasyAntiCheat", "BattlEye", "- "] {
+        if rest.starts_with(word) { return true }
+    }
+    rest.len() > 0 && rest.byte(0) >= '0' && rest.byte(0) <= '9'
+}
+
+// Launch options.
+
+/// Whether `word` sets a variable that chooses a GPU. These are all the names switcheroo-control
+/// uses, so that a choice can still be recognized and removed when its GPU is gone.
+priv fn is_gpu_var(word: str) -> bool {
+    for name in ["DRI_PRIME=", "VK_LOADER_DRIVERS_SELECT=", "__GLX_VENDOR_LIBRARY_NAME=", "__NV_PRIME_RENDER_OFFLOAD=", "__VK_LAYER_NV_optimus="] {
+        if word.starts_with(name) { return true }
+    }
+    false
+}
+
+/// Where the shell word that starts at `from` ends.
+priv fn word_end(s: str, from: u64, end: u64) -> u64 {
+    let quote: u8 = 0
+    let i = from
+    while i < end {
+        let c = s.byte(i)
+        if c == '\\' && quote != '\'' {
+            i += 1
+        } else if quote != 0 {
+            if c == quote { quote = 0 }
+        } else if c == '"' || c == '\'' {
+            quote = c
+        } else if c == ' ' || c == '\t' {
+            return i
+        }
+        i += 1
+    }
+    end
+}
+
+/// Splits launch options into their GPU variables and everything else, which stays as it was.
+priv fn split_options(options: str) -> (Vec<str>, str) {
+    let vars: Vec<str> = []
+    // Without %command%, all of it is arguments for the game.
+    let end = (try options.find(COMMAND)).ok() ?? return (vars, options.clone())
+    let rest = ""
+    // Words are variables only at the start or after `env`; later ones belong to a wrapper program.
+    let leading = true
+    let i: u64 = 0
+    while i < end {
+        let stop = word_end(options, i, end)
+        let next = stop
+        while next < end && (options.byte(next) == ' ' || options.byte(next) == '\t') { next += 1 }
+        let word = options[i..stop]
+        if leading && is_gpu_var(word) {
+            vars.push(word.clone())
+        } else {
+            rest.push(options[i..next])
+            leading = word.is_empty() || word == "env" || (leading && word.contains("="))
+        }
+        i = next
+    }
+    rest.push(options[end..options.len()])
+    if !vars.is_empty() && rest.trim() == COMMAND { rest = "" }
+    (vars, rest)
+}
+
+priv fn choice_of(options: str, gpus: [Gpu]) -> Choice {
+    let (vars, _) = split_options(options)
+    if vars.is_empty() { return .Auto }
+    // shortcut: two GPUs with the same variables (two NVIDIA cards) both read as the first, until
+    // switcheroo-control tells them apart
+    for i in 0..gpus.len() {
+        let same = gpus[i].env.len() == vars.len()
+        for v in vars { if !gpus[i].env.contains(v) { same = false } }
+        if same { return .Gpu(i) }
+    }
+    .Other(std.text.join(vars, " "))
+}
+
+/// The launch options with `env` as their only GPU variables.
+priv fn with_gpu(options: str, env: [str]) -> str fails { Failure } {
+    let end = (try options.find(COMMAND)).ok() ?? 0
+    for c in [";", "&", "|", "\n"] {
+        // The variables would reach only the first of the commands.
+        if options[0..end].contains(c) {
+            fail Failure { why: "this game's launch options run more than one command. Change them in Steam" }
+        }
+    }
+    let (_, rest) = split_options(options)
+    if env.is_empty() { return rest }
+    let out = ""
+    for v in env { out.push("$v ") }
+    if !rest.contains(COMMAND) {
+        out.push(COMMAND)
+        if !rest.is_empty() { out.push(" ") }
+    }
+    out.push(rest)
+    out
+}
+
+// Steam's files.
+
+priv fn steam_dir() -> str needs { std.sys.Env } fails { Failure } {
+    let .Some(home) = std.sys.Env.var("HOME") else { fail Failure { why: "HOME is not set" } }
+    std.path.join(home, STEAM_DIR)
+}
+
+priv fn read_steam(path: str) -> str needs { std.sys.Fs } fails { Failure } {
+    try {
+        std.sys.Fs.read_text(path)?
+    } catch {
+        std.sys.IoError { kind, .. } => {
+            if kind is .NotFound { fail Failure { why: "$path is missing. Install Steam from Flathub and sign in once" } }
+            fail Failure { why: "can't read $path: ${kind}" }
+        }
+        std.Malformed { .. } => fail Failure { why: "can't read $path: not UTF-8" }
+    }
+}
+
+/// The settings file of the account that signed in last.
+priv fn local_config(steam: str) -> str needs { std.sys.Fs } fails { Failure } {
+    let users = parse_vdf(read_steam(std.path.join(steam, "config/loginusers.vdf"))?)?
+    let account = last_account(users)?
+    std.path.join(steam, "userdata/$account/config/localconfig.vdf")
+}
+
+/// The account number marked `MostRecent`; Steam leaves the mark out at times, so then the newest.
+priv fn last_account(users: [Vdf]) -> u64 fails { Failure } {
+    let best: Option<u64> = .None
+    let best_time: u64 = 0
+    for i in 0..users.len() {
+        if !users[i].block || users[i].depth != 1 { continue }
+        let id = (try std.num.parse_u64(users[i].key)).ok() ?? continue
+        if id < STEAM_ID_BASE { continue }
+        let recent = vdf_value(users, ["users", users[i].key.clone(), "MostRecent"]) ?? ""
+        let time = (try std.num.parse_u64(vdf_value(users, ["users", users[i].key.clone(), "timestamp"]) ?? "")).ok() ?? 0
+        if recent == "1" { return id - STEAM_ID_BASE }
+        if best.is_none() || time > best_time {
+            best = .Some(id - STEAM_ID_BASE)
+            best_time = time
+        }
+    }
+    let .Some(account) = best else { fail Failure { why: "no Steam account has signed in yet" } }
+    account
+}
+
+/// One entry of a Steam VDF file, in file order. A block's entries follow it, one level deeper.
+priv struct Vdf {
+    key: str
+    depth: u64
+    block: bool
+    value: str
+    // Where the value is, without its quotes. For a block, `end` is its closing brace.
+    start: u64
+    end: u64
+}
+
+priv fn parse_vdf(text: str) -> Vec<Vdf> fails { Failure } {
+    let out: Vec<Vdf> = []
+    let open: Vec<u64> = []
+    let key: Option<str> = .None
+    let i: u64 = 0
+    while i < text.len() {
+        let c = text.byte(i)
+        if c == '{' {
+            let .Some(name) = key else { fail Failure { why: "unexpected { in a Steam file" } }
+            key = .None
+            out.push(Vdf { key: name, depth: open.len(), block: true, value: "", start: i, end: i })
+            open.push(out.len() - 1)
+        } else if c == '}' {
+            let at = (try open.pop()).ok() ?? fail Failure { why: "unexpected } in a Steam file" }
+            if key.is_some() { fail Failure { why: "a Steam file has a name without a value" } }
+            out[at].end = i
+        } else if c == '"' {
+            let start = i + 1
+            i = start
+            while i < text.len() && text.byte(i) != '"' {
+                i += if text.byte(i) == '\\' { 2 } else { 1 }
+            }
+            if i >= text.len() { fail Failure { why: "a Steam file ends inside a value" } }
+            let word = unescape(text[start..i])
+            if key is .Some(name) {
+                out.push(Vdf { key: name.clone(), depth: open.len(), block: false, value: word, start, end: i })
+                key = .None
+            } else {
+                key = .Some(word)
+            }
+        } else if c != ' ' && c != '\t' && c != '\r' && c != '\n' {
+            fail Failure { why: "unexpected text in a Steam file" }
+        }
+        i += 1
+    }
+    if !open.is_empty() || key.is_some() { fail Failure { why: "a Steam file is incomplete" } }
+    out
+}
+
+/// The position of the entry at `path`. Steam varies the case of its names.
+priv fn vdf_find(nodes: [Vdf], path: [str]) -> Option<u64> {
+    let depth: u64 = 0
+    for i in 0..nodes.len() {
+        // Past the end of the block that matched so far.
+        if nodes[i].depth < depth { return .None }
+        if nodes[i].depth == depth && std.text.ascii_lower_str(nodes[i].key) == std.text.ascii_lower_str(path[depth]) {
+            depth += 1
+            if depth == path.len() { return .Some(i) }
+            if !nodes[i].block { return .None }
+        }
+    }
+    .None
+}
+
+priv fn vdf_value(nodes: [Vdf], path: [str]) -> Option<str> {
+    let i = vdf_find(nodes, path) ?? return .None
+    if nodes[i].block { .None } else { .Some(nodes[i].value.clone()) }
+}
+
+priv fn launch_options(config: [Vdf], appid: str) -> str {
+    vdf_value(config, ["UserLocalConfigStore", "Software", "Valve", "Steam", "apps", appid.clone(), "LaunchOptions"]) ?? ""
+}
+
+/// `text` with one game's launch options replaced and every other byte the same.
+priv fn set_launch_options(text: str, appid: str, options: str) -> str fails { Failure } {
+    let nodes = parse_vdf(text)?
+    let value = escape(options)
+    let apps = ["UserLocalConfigStore", "Software", "Valve", "Steam", "apps"]
+    let app = ["UserLocalConfigStore", "Software", "Valve", "Steam", "apps", appid.clone()]
+    let entry = ["UserLocalConfigStore", "Software", "Valve", "Steam", "apps", appid.clone(), "LaunchOptions"]
+    let edited = if vdf_find(nodes, entry) is .Some(i) {
+        "${text[0..nodes[i].start]}$value${text[nodes[i].end..text.len()]}"
+    } else if vdf_find(nodes, app) is .Some(i) {
+        insert_in_block(text, nodes[i].end, ["\"LaunchOptions\"\t\t\"$value\""])
+    } else if vdf_find(nodes, apps) is .Some(i) {
+        insert_in_block(text, nodes[i].end, ["\"$appid\"", "{", "\t\"LaunchOptions\"\t\t\"$value\"", "}"])
+    } else {
+        fail Failure { why: "Steam's settings list no games yet. Start Steam once, quit it, then choose again" }
+    }
+    // Never save a file that does not read back as intended.
+    if launch_options(parse_vdf(edited)?, appid) != options {
+        fail Failure { why: "can't change Steam's settings file safely" }
+    }
+    edited
+}
+
+/// Adds `lines` as the last ones of the block that closes at `brace`, indented to match.
+priv fn insert_in_block(text: str, brace: u64, lines: [str]) -> str {
+    let at = brace
+    while at > 0 && (text.byte(at - 1) == '\t' || text.byte(at - 1) == ' ') { at -= 1 }
+    let out = text[0..at].clone()
+    for line in lines { out.push("${text[at..brace]}\t$line\n") }
+    out.push(text[at..text.len()])
+    out
+}
+
+priv fn escape(s: str) -> str {
+    s.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n").replace("\t", "\\t")
+}
+
+priv fn unescape(s: str) -> str {
+    let out = ""
+    let from: u64 = 0
+    let i: u64 = 0
+    while i + 1 < s.len() {
+        if s.byte(i) != '\\' {
+            i += 1
+            continue
+        }
+        let plain = match s.byte(i + 1) {
+            '\\' => "\\"
+            '"' => "\""
+            'n' => "\n"
+            't' => "\t"
+            // Not an escape Steam writes; keep it as it is.
+            _ => ""
+        }
+        if !plain.is_empty() {
+            out.push(s[from..i])
+            out.push(plain)
+            from = i + 2
+        }
+        i += 2
+    }
+    out.push(s[from..s.len()])
+    out
+}
