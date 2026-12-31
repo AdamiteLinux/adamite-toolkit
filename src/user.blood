@@ -1,0 +1,53 @@
+/// The saved fingerprints of whoever runs this, through fprintd's own commands.
+namespace adamite
+
+pub struct Finger {
+    /// fprintd's name for it.
+    id: str
+    name: str
+}
+
+pub const FINGERS: [Finger; 10] = [
+    Finger { id: "right-thumb", name: "Right thumb" },
+    Finger { id: "right-index-finger", name: "Right index finger" },
+    Finger { id: "right-middle-finger", name: "Right middle finger" },
+    Finger { id: "right-ring-finger", name: "Right ring finger" },
+    Finger { id: "right-little-finger", name: "Right little finger" },
+    Finger { id: "left-thumb", name: "Left thumb" },
+    Finger { id: "left-index-finger", name: "Left index finger" },
+    Finger { id: "left-middle-finger", name: "Left middle finger" },
+    Finger { id: "left-ring-finger", name: "Left ring finger" },
+    Finger { id: "left-little-finger", name: "Left little finger" },
+]
+
+/// The fprintd names of the saved fingers.
+pub fn saved_fingers() -> Vec<str> needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Failure } {
+    if !exists("/usr/bin/fprintd-list") { fail Failure { why: "Fingerprints need fprintd, which is not installed." } }
+    try {
+        fingers_in(run(["fprintd-list", user_name()?])?)
+    } catch {
+        Failure { why } => fail Failure { why: if why.contains("No devices available") { "No fingerprint reader found." } else { why } }
+    }
+}
+
+/// "Fingerprints for user ana on Reader (press):\n - #0: right-thumb" -> ["right-thumb"]
+priv fn fingers_in(list: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for line in list.lines() {
+        let parts = line.split(": ")
+        if parts.len() == 2 && line.trim().starts_with("- #") { out.push(parts[1].trim().clone()) }
+    }
+    out
+}
+
+/// The command that saves a finger, or removes it. It gives up after two minutes: without a touch it would
+/// keep the reader busy forever, also after the window is closed.
+pub fn finger_command(finger: Finger, remove: bool) -> Vec<str> needs { std.sys.Env } fails { Failure } {
+    if remove { return ["timeout", "120", "fprintd-delete", user_name()?, "-f", finger.id.clone()] }
+    ["timeout", "120", "fprintd-enroll", "-f", finger.id.clone()]
+}
+
+priv fn user_name() -> str needs { std.sys.Env } fails { Failure } {
+    let .Some(name) = std.sys.Env.var("USER") else { fail Failure { why: "USER is not set" } }
+    name
+}

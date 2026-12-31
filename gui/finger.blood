@@ -1,0 +1,143 @@
+/// Saving or removing a finger in the background, like the apps in job.blood.
+namespace adamite.gui
+
+const PID: str = "adamite-pid "
+const RESULT: str = "Enroll result: "
+
+pub struct Scan {
+    /// Position in `adamite.FINGERS`.
+    finger: u64
+    remove: bool
+    log: str
+    at: u64 = 0
+    pid: str = ""
+    /// Cancel was pressed.
+    stopped: bool = false
+    touches: u64 = 0
+    /// What to do now.
+    hint: str = "Enter your password if asked"
+    /// What the command said last, for when it fails.
+    last: str = ""
+    exit: Option<u64> = .None
+}
+
+priv fn start_scan(finger: u64, remove: bool) -> Scan needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { adamite.Failure } {
+    let log = start_logged("finger", adamite.finger_command(adamite.FINGERS[finger], remove)?)?
+    Scan { finger, remove, log }
+}
+
+priv fn read_scan(mut scan: Scan, line: str) {
+    if line.starts_with(EXIT) {
+        scan.exit = .Some(leading_number(line[EXIT.len()..line.len()]) ?? 1)
+    } else if line.starts_with(PID) {
+        scan.pid = line[PID.len()..line.len()].clone()
+    } else if line.starts_with("Enrolling ") {
+        scan.hint = "Touch the reader with this finger"
+    } else if line.starts_with(RESULT) {
+        let result = line[RESULT.len()..line.len()].clone()
+        if result == "enroll-stage-passed" { scan.touches += 1 }
+        scan.hint = scan_text(result, scan.touches)
+        scan.last = scan.hint.clone()
+    } else if !line.trim().is_empty() {
+        scan.last = line.clone()
+    }
+}
+
+/// fprintd's results in words.
+priv fn scan_text(result: str, touches: u64) -> str {
+    match result {
+        "enroll-stage-passed" => "Good. Lift your finger and touch again ($touches)"
+        "enroll-completed" => "Saved"
+        "enroll-swipe-too-short" => "Too short. Swipe again"
+        "enroll-too-fast" => "Too fast. Try again more slowly"
+        "enroll-finger-not-centered" => "Put your finger in the middle of the reader"
+        "enroll-remove-and-retry" => "Lift your finger and try again"
+        "enroll-retry-scan" => "That didn't work. Try again"
+        "enroll-duplicate" => "This finger is already saved."
+        "enroll-data-full" => "The reader has no room for another finger."
+        "enroll-disconnected" => "The reader was disconnected."
+        _ => "The reader could not save this finger."
+    }
+}
+
+/// Follows the command, or ends the scan once it has.
+priv fn poll_scan(mut s: State, mut cmds: ui.Cmds<Msg>) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let .Some(scan) = s.scan.take() else { return }
+    try {
+        for line in new_lines(scan.log, mut scan.at)? { read_scan(mut scan, line) }
+    } catch {
+        e => {
+            scan.last = "Can't read ${scan.log}: ${e}"
+            scan.exit = .Some(1)
+        }
+    }
+    let .Some(code) = scan.exit else {
+        if scan.stopped && !scan.pid.is_empty() {
+            let kill = std.sys.command("kill")
+            std.sys.arg(mut kill, scan.pid)
+            // It may have ended by itself just now.
+            let _ = try std.sys.Process.run_status(kill)
+        }
+        s.scan = .Some(move scan)
+        cmds.after(std.time.millis(POLL_MS), .PollScan)
+        return
+    }
+    let _ = try std.sys.Fs.remove(scan.log)
+    load_fingers(mut s)
+    if code == 0 || scan.stopped { return }
+    // `timeout` ends with 124.
+    let why = if code == 124 { "It took longer than two minutes." } else { scan.last.clone() }
+    s.problem = .Some(Problem { title: "${adamite.FINGERS[scan.finger].name} was not ${if scan.remove { "removed" } else { "saved" }}", why })
+}
+
+priv fn load_fingers(mut s: State) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    s.fingers = []
+    s.no_fingers = try {
+        s.fingers = adamite.saved_fingers()?
+        ""
+    } catch {
+        adamite.Failure { why } => why
+    }
+}
+
+priv fn user_page(s: State, mut v: ui.View<Msg>, look: Look) {
+    v.text("section", "Password", look.heading)
+    v.row("password", ui.Box { style: look.card, gap: 12.0, align: .Center, pad: ui.Insets.all(14.0) }) { mut v =>
+        // shortcut: ui has no field that hides what is typed, ask here once it does
+        v.text_box("about", "Opens in a terminal, which asks for your current password first.", .Fill, .Hug, look.dim)
+        button(mut v, "change", "Change", .Hug, TAP, .Raised, .Password)
+    }
+    v.text("fingers-section", "Fingerprints", look.heading)
+    if !s.no_fingers.is_empty() {
+        v.text("none", s.no_fingers, look.dim)
+        return
+    }
+    v.text("help", "Saved fingers can log you in and unlock the screen.", look.dim)
+    let line = v.style(ui.Style { bg: .Some(rgb(LINE)) })
+    v.col("fingers", ui.Box { style: look.card }) { mut v =>
+        for i in 0..adamite.FINGERS.len() {
+            v.col_ix(i, ui.Box {}) { mut v =>
+                if i > 0 { v.rect("line", ui.Box { h: .Fixed { pt: 1.0 }, style: line }) }
+                v.row("row", ui.Box { gap: 12.0, align: .Center, pad: ui.Insets.xy(14.0, 8.0) }) { mut v =>
+                    let saved = s.fingers.contains(adamite.FINGERS[i].id)
+                    let kind: Kind = if s.scan.is_some() { .Off } else { .Raised }
+                    v.col("about", ui.Box { gap: 3.0 }) { mut v =>
+                        v.text("name", adamite.FINGERS[i].name, look.text)
+                        if s.scan is .Some(scan) && scan.finger == i {
+                            v.text("hint", if scan.stopped { "Stopping…" } else { scan.hint }, look.dim)
+                        } else if saved {
+                            v.text("saved", "Saved", look.good)
+                        }
+                    }
+                    if s.scan is .Some(scan) && scan.finger == i {
+                        button(mut v, "stop", "Cancel", .Hug, TAP, .Raised, .StopScan)
+                    } else if saved {
+                        button(mut v, "remove", "Remove", .Hug, TAP, kind, .RemoveFinger(i))
+                    } else {
+                        button(mut v, "add", "Add", .Hug, TAP, kind, .AddFinger(i))
+                    }
+                }
+            }
+        }
+    }
+}

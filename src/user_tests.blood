@@ -1,0 +1,8 @@
+namespace adamite
+
+test "the saved fingers are read from fprintd-list" {
+    let some = "found 1 devices\nDevice at /net/reactivated/Fprint/Device/0\nUsing device /net/reactivated/Fprint/Device/0\nFingerprints for user ana on Pretend: x (press):\n - #0: right-thumb\n - #1: left-index-finger"
+    let saved = fingers_in(some)
+    assert saved.len() == 2 && saved[0] == "right-thumb" && saved[1] == "left-index-finger"
+    assert fingers_in("found 1 devices\nUser ana has no fingers enrolled for Pretend.").is_empty()
+}

@@ -7,10 +7,19 @@ tag=v0.0.24
 root=$(cd "$(dirname "$0")/.." && pwd)
 repo=$root/target/blood
 [ -d "$repo" ] || git clone -q --depth 1 --branch "$tag" https://github.com/anomalyco/blood "$repo"
+# ui ignores touchscreens on Wayland. Drop this once Blood handles wl_touch itself.
+grep -q wl_touch "$repo/pkg/ui/linux/wayland_linux.c" || patch -d "$repo" -p1 < "$root/tools/ui-touch.patch"
 rm -rf "$repo/pkg/adamite" "$repo/pkg/adamite-gui"
 mkdir -p "$repo/pkg/adamite"
 cp -r "$root/package.blood" "$root/src" "$repo/pkg/adamite/"
 cp -r "$root/gui" "$repo/pkg/adamite-gui"
+# Blood can't include a file in a program, so the icons become text here.
+{
+    echo 'namespace adamite.gui'
+    for icon in bazaar vscode brave-origin code-cursor intellij-idea pycharm android-studio github-desktop nix flatpak; do
+        echo "const $(echo "$icon" | tr a-z- A-Z_)_ICON: str = \"$(base64 -w0 "$root/gui/icons/$icon.png")\""
+    done
+} > "$repo/pkg/adamite-gui/icons.blood"
 cd "$repo"
 blood test adamite.gui -k "page"
 blood build adamite.gui.main -o "$root/adamite-gui"

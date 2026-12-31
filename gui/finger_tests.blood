@@ -1,0 +1,45 @@
+namespace adamite.gui
+
+fn draw_user(s: Seen, mut v: ui.View<Msg>) {
+    let scan: Option<Scan> = if s.finger == 1 { .Some(Scan { finger: 1, remove: false, log: "" }) } else { .None }
+    draw(State { page: .User, menu: s.menu, installed: [], has_brave: false, rows: [], steam: no_games(), cli: "adamite", note: "", fingers: ["right-thumb"], scan: move scan }, mut v)
+}
+
+test "the user page changes the password, and adds, removes and stops the right finger" {
+    let s = Seen {}
+    let w = ui.Scene.open<Msg>(128, 860.0, 640.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_user)
+    let content = ui.key("root").child("window").child("page").child("list").child("clamp").child("content")
+    let fingers = content.child("fingers")
+    w.input_with(mut s, .Activate { id: content.child("password").child("change") }, draw_user, remember)
+    assert s.password
+    w.input_with(mut s, .Activate { id: fingers.index(0).child("row").child("remove") }, draw_user, remember)
+    assert s.removed is .Some(0)
+    w.input_with(mut s, .Activate { id: fingers.index(1).child("row").child("add") }, draw_user, remember)
+    assert s.finger == 1
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_user)
+    // Only one at a time.
+    w.input_with(mut s, .Activate { id: fingers.index(2).child("row").child("add") }, draw_user, remember)
+    assert s.finger == 1
+    w.input_with(mut s, .Activate { id: fingers.index(1).child("row").child("stop") }, draw_user, remember)
+    assert s.stopped
+}
+
+fn scan_all(log: str) -> Scan {
+    let scan = Scan { finger: 1, remove: false, log: "" }
+    for line in log.lines() { read_scan(mut scan, line) }
+    scan
+}
+
+test "the user page follows fprintd-enroll" {
+    let start = "adamite-pid 42\nUsing device /net/reactivated/Fprint/Device/0\nEnrolling right-index-finger finger."
+    let scan = scan_all(start)
+    assert scan.pid == "42" && scan.hint == "Touch the reader with this finger" && scan.exit.is_none()
+    let more = scan_all("$start\nEnroll result: enroll-stage-passed\nEnroll result: enroll-stage-passed")
+    assert more.touches == 2 && more.hint.contains("(2)")
+    let failed = scan_all("$start\nEnroll result: enroll-duplicate\n\nadamite-exit 1")
+    assert failed.exit is .Some(1) && failed.last == "This finger is already saved."
+    let refused = scan_all("adamite-pid 42\nfailed to claim device: Not Authorized\n\nadamite-exit 1")
+    assert refused.last == "failed to claim device: Not Authorized"
+}

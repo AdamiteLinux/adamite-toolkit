@@ -39,3 +39,11 @@ test "effective uid" {
     assert effective_uid("Name:\tx\nUid:\t1000\t5997\t1000\t1000\n") == "5997"
     assert effective_uid("") == ""
 }
+
+test "nix packages" {
+    let listed = r#"{"elements":{"vscode":{"active":true}},"version":3}"#
+    assert in_profile(listed, "vscode")
+    assert !in_profile(listed, "brave-origin") && !in_profile("", "vscode")
+    assert std.text.join(nix_command("pycharm", false), " ") == "env NIXPKGS_ALLOW_UNFREE=1 nix profile add nixpkgs#pycharm --impure"
+    assert std.text.join(nix_command("pycharm", true), " ") == "env NIXPKGS_ALLOW_UNFREE=1 nix profile upgrade pycharm --impure"
+}

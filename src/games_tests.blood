@@ -1,0 +1,96 @@
+namespace adamite
+
+const GPUS: str = """
+Device: 0
+  Name:        Intel Corporation Raptor Lake-P [UHD Graphics]
+  Default:     yes
+  Discrete:    no
+  Environment: DRI_PRIME=pci-0000_00_02_0 VK_LOADER_DRIVERS_SELECT=*intel*
+
+Device: 1
+  Name:        NVIDIA Corporation AD107M [GeForce RTX™ 4060 Max-Q / Mobile]
+  Default:     no
+  Discrete:    yes
+  Environment: __GLX_VENDOR_LIBRARY_NAME=nvidia __NV_PRIME_RENDER_OFFLOAD=1 __VK_LAYER_NV_optimus=NVIDIA_only VK_LOADER_DRIVERS_SELECT=*nvidia*
+"""
+
+const INTEL: str = "DRI_PRIME=pci-0000_00_02_0 VK_LOADER_DRIVERS_SELECT=*intel*"
+
+const CONFIG: str = "\"UserLocalConfigStore\"\n{\n\t\"apps\"\n\t{\n\t\t\"7\"\n\t\t{\n\t\t\t\"LaunchOptions\"\t\t\"wrong\"\n\t\t}\n\t}\n\t\"Software\"\n\t{\n\t\t\"Valve\"\n\t\t{\n\t\t\t\"Steam\"\n\t\t\t{\n\t\t\t\t\"apps\"\n\t\t\t\t{\n\t\t\t\t\t\"7\"\n\t\t\t\t\t{\n\t\t\t\t\t\t\"LaunchOptions\"\t\t\"A=\\\"x y\\\" %command% C:\\\\d\"\n\t\t\t\t\t}\n\t\t\t\t\t\"8\"\n\t\t\t\t\t{\n\t\t\t\t\t\t\"Playtime\"\t\t\"5\"\n\t\t\t\t\t}\n\t\t\t\t}\n\t\t\t}\n\t\t}\n\t}\n}\n"
+
+test "gpus" {
+    let gpus = parse_gpus(GPUS)
+    assert gpus.len() == 2
+    assert gpus[1].name == "NVIDIA Corporation AD107M [GeForce RTX™ 4060 Max-Q / Mobile]"
+    assert std.text.join(gpus[0].env, " ") == INTEL
+    assert gpus[1].env.len() == 4
+    assert parse_gpus("").is_empty()
+}
+
+test "a choice is saved, read back and removed, keeping the user's options" {
+    let gpus = parse_gpus(GPUS)
+    // The user's options, and what is left after choosing a GPU and going back to Automatic.
+    for (own, back) in [
+        ("", "")
+        ("-novid", "%command% -novid")
+        ("mangohud %command% -x", "mangohud %command% -x")
+        ("A=\"x y\"  env B=1 gamemoderun  %command%", "A=\"x y\"  env B=1 gamemoderun  %command%")
+        ("run DRI_PRIME=1 %command%", "run DRI_PRIME=1 %command%")
+    ] {
+        assert choice_of(own, gpus) is .Auto
+        assert with_gpu(own, [])? == own
+        let first = with_gpu(own, gpus[0].env)?
+        assert choice_of(first, gpus) is .Gpu(0)
+        let second = with_gpu(first, gpus[1].env)?
+        assert choice_of(second, gpus) is .Gpu(1)
+        assert with_gpu(second, [])? == back
+    }
+    assert with_gpu("-novid", gpus[0].env)? == "$INTEL %command% -novid"
+}
+
+test "gpu variables that match nothing connected" {
+    assert choice_of("env DRI_PRIME=1 %command%", parse_gpus(GPUS)) is .Other(_)
+    assert choice_of("$INTEL %command%", []) is .Other(_)
+    assert with_gpu("env DRI_PRIME=1 mangohud %command%", [])? == "env mangohud %command%"
+}
+
+test "options that run several commands are refused" {
+    assert (try with_gpu("cd /x && %command%", ["DRI_PRIME=1"])).is_err()
+    assert (try with_gpu("%command% a&b", ["DRI_PRIME=1"])).is_ok()
+}
+
+test "editing changes only the one game" {
+    assert launch_options(parse_vdf(CONFIG)?, "7") == "A=\"x y\" %command% C:\\d"
+    // Put back what was there, and the file is the same.
+    let changed = set_launch_options(CONFIG, "7", "-new \"q\"")?
+    assert changed == CONFIG.replace("A=\\\"x y\\\" %command% C:\\\\d", "-new \\\"q\\\"")
+    assert set_launch_options(changed, "7", "A=\"x y\" %command% C:\\d")? == CONFIG
+    // No launch options yet.
+    let line = "\t\t\t\t\t\t\"Playtime\"\t\t\"5\"\n"
+    assert set_launch_options(CONFIG, "8", "-a")? == CONFIG.replace(line, "$line\t\t\t\t\t\t\"LaunchOptions\"\t\t\"-a\"\n")
+    // Never started, so not listed.
+    let added = set_launch_options(CONFIG, "9", "-a")?
+    assert added.replace("\t\t\t\t\t\"9\"\n\t\t\t\t\t{\n\t\t\t\t\t\t\"LaunchOptions\"\t\t\"-a\"\n\t\t\t\t\t}\n", "") == CONFIG
+    assert (try set_launch_options("\"UserLocalConfigStore\"\n{\n}\n", "7", "-a")).is_err()
+}
+
+test "damaged files are refused" {
+    for bad in ["\"a\"", "\"a\" {", "}", "{", "\"a\" \"b", "\"a\" { \"b\" }", "\"a\" \"b\\", "x"] {
+        assert (try parse_vdf(bad)).is_err()
+    }
+}
+
+test "last account" {
+    let old = "\"76561197960265729\" { \"timestamp\" \"5\" MORE }"
+    let new = "\"76561197960265730\" { \"timestamp\" \"9\" }"
+    assert last_account(parse_vdf("\"users\" { ${old.replace("MORE", "")} $new }")?)? == 2
+    assert last_account(parse_vdf("\"users\" { ${old.replace("MORE", "\"mostrecent\" \"1\"")} $new }")?)? == 1
+    assert (try last_account(parse_vdf("\"users\" { \"5\" { } }")?)).is_err()
+}
+
+test "steam tools are hidden" {
+    for name in ["Proton 9.0 (Beta)", "Proton Experimental", "Steam Linux Runtime 2.0 (soldier)", "Steamworks Common Redistributables"] {
+        assert is_steam_tool(name)
+    }
+    assert !is_steam_tool("Project Zomboid") && !is_steam_tool("Proton Pulse")
+}
