@@ -106,7 +106,7 @@ The checks, in order:
 
 ## Agent Nap
 
-`src/nap.blood`. `adamite nap` locks through Noctalia, then starts `adamite-nap.service`, a transient user unit that holds the sleep block. `adamite nap run` inside it polls Noctalia every 5 seconds (it has no unlock event) and exits when the screen is unlocked.
+`src/nap.blood`. `adamite nap` locks through Noctalia, or with `adamite-lock.service` if Noctalia's lock screen is off, then starts `adamite-nap.service`, a transient user unit that holds the sleep block. `adamite nap run` inside it polls logind's `LockedHint` (Adamite's lock screen) and Noctalia every 5 seconds and exits when neither says the screen is locked. logind alone isn't enough: on Hyprland, Noctalia runs as a service, doesn't find its session, and neither reports there nor listens to `loginctl lock-session` (seen in a VM on 2026-12-31).
 
 - **Cleanup is in the unit's `ExecStopPost`**, so it also runs if the nap is killed: monitors on, USB service stopped.
 - **`swayidle` turns the monitors off and on**, since Hyprland doesn't turn them on at a key press by default. It respects idle inhibitors, so Caffeine or a playing video keeps the monitors on.
