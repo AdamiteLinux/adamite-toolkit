@@ -4,7 +4,7 @@
 set -e
 cd "$(dirname "$0")"
 podman build -q -t adamite-greeter-dev -f Containerfile.dev .
-podman run --rm --init --security-opt label=disable -v "$PWD:/w" -w /w -v adamite-greeter-cargo:/root/.cargo \
+podman run --rm --init --security-opt label=disable -v "$PWD:/w" -v "$PWD/../keyboard:/keyboard:ro" -w /w -v adamite-greeter-cargo:/root/.cargo \
     adamite-greeter-dev sh -c '
         cargo build --release
         install -m755 target/release/adamite-greeter data/adamite-greeter-* /usr/bin/

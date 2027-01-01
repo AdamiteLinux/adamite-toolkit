@@ -7,7 +7,7 @@ podman build -q -t adamite-installer-dev -f Containerfile.dev . >/dev/null
 podman run --rm --init --tz=local \
     --security-opt label=disable \
     --security-opt mask=/sys/firmware/efi \
-    -v "$PWD:/w" -w /w -v adamite-installer-ui-cargo:/root/.cargo \
+    -v "$PWD:/w" -v "$PWD/../keyboard:/keyboard:ro" -w /w -v adamite-installer-ui-cargo:/root/.cargo \
     -v "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY:/run/desktop" -e PRETEND \
     adamite-installer-dev sh -ec '
         cargo build --release --locked

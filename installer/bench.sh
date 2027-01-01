@@ -8,11 +8,11 @@ set -e
 cd "$(dirname "$0")"
 podman build -q -t adamite-installer-dev -f Containerfile.dev . >/dev/null
 podman build -q -t adamite-installer-bench -f Containerfile.bench . >/dev/null
-podman build -q -t adamite-installer-blood -f Containerfile.blood . >/dev/null
+podman build -q -t adamite-installer-blood -f Containerfile.blood-port . >/dev/null
 run() {
     podman run --rm --init --security-opt label=disable --security-opt seccomp=unconfined \
         --security-opt unmask=ALL --security-opt mask=/sys/firmware/efi \
-        -v "$PWD:/w" -w /w -v adamite-installer-ui-cargo:/root/.cargo \
+        -v "$PWD:/w" -v "$PWD/../keyboard:/keyboard:ro" -w /w -v adamite-installer-ui-cargo:/root/.cargo \
         -v adamite-installer-ui-target:/t -e HZ -e ROUNDS -e SHOTS "$@"
 }
 run adamite-installer-bench sh -ec '

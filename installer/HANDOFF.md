@@ -464,11 +464,11 @@ The December 17 benchmark used a keyboard with pretend disks.
 the default, and nothing ships it. Its files are named after those in `src/`, with the Rust tests carried over.
 `work.blood` has the threads, `window.blood` and `view.blood` are what `src/main.rs` is.
 
-`Containerfile.blood` has the pinned compiler and `wgpu-native`, and a copy of Blood's repository with `blood/host.patch`.
+`Containerfile.blood-port` has the pinned compiler and `wgpu-native`, and a copy of Blood's repository with `blood/host.patch`.
 The build takes about 10 seconds. To check and test it:
 
 ```sh
-podman build -t adamite-installer-blood -f Containerfile.blood .
+podman build -t adamite-installer-blood -f Containerfile.blood-port .
 podman run --rm --security-opt label=disable -v "$PWD/blood:/blood/pkg/adamite" -v "$PWD/data:/blood/pkg/data:ro" \
     adamite-installer-blood sh -c 'blood check . --all-errors && blood test .'
 ```

@@ -25,7 +25,7 @@ work=$(mktemp -d -- "${output%/*}/adamite-installer.XXXXXXXX")
 trap 'rm -rf -- "$work"' EXIT
 ln -- "$input" "$work/in.iso" 2>/dev/null || cp --reflink=auto -- "$input" "$work/in.iso"
 
-podman run --rm -i --security-opt label=disable -v "$PWD:/w:ro" -v "$work:/work" \
+podman run --rm -i --security-opt label=disable -v "$PWD:/w:ro" -v "$PWD/../keyboard:/keyboard:ro" -v "$work:/work" \
     -v adamite-installer-ui-cargo:/root/.cargo -v adamite-installer-release:/target \
     -e CARGO_TARGET_DIR=/target -e kernel="$kernel" -e rpm="$rpm" -e rpm_url="$rpm_url" -e rpm_sha256="$rpm_sha256" \
     adamite-installer-dev bash -euo pipefail <<'TOOLS'
