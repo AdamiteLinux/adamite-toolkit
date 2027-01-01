@@ -9,6 +9,7 @@ repo=$root/target/blood
 [ -d "$repo" ] || git clone -q --depth 1 --branch "$tag" https://github.com/anomalyco/blood "$repo"
 # ui ignores touchscreens on Wayland. Drop this once Blood handles wl_touch itself.
 grep -q wl_touch "$repo/pkg/ui/linux/wayland_linux.c" || patch -d "$repo" -p1 < "$root/tools/ui-touch.patch"
+"$root/tools/add-wgpu.sh" "$repo"
 rm -rf "$repo/pkg/adamite" "$repo/pkg/adamite-gui"
 mkdir -p "$repo/pkg/adamite"
 cp -r "$root/package.blood" "$root/src" "$repo/pkg/adamite/"
@@ -27,3 +28,8 @@ echo "$summary"
 case "$summary" in *" failed=0 "*) ;; *) exit 1 ;; esac
 case "$summary" in *" passed=0 "*) exit 1 ;; esac
 blood build adamite.gui.main -o "$root/adamite-gui"
+# ui builds even without what it needs to draw, and then can't open a window.
+if grep -aq 'ui linux: built without' "$root/adamite-gui"; then
+    echo "adamite-gui was built without wgpu-native, so it can't open a window" >&2
+    exit 1
+fi

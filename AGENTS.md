@@ -35,7 +35,7 @@ adamite nap [stop]     # Agent Nap: locked, screens off, sleep blocked, agents k
 - Then: `blood test && blood check && blood lint && blood build adamite.main -o ./adamite`
 - `blood lint` warns `empty_catch_swallow` where errors are ignored on purpose.
 - The window: `tools/build-gui.sh`, which builds inside a clone of Blood (in `target/blood`, where the package build puts its own copy; delete that folder after changing the tag). Adding `ui` as an ordinary dependency does not work: Blood 0.0.19 compiled external C code without inline assembly, which `ui` needs on Linux. Not tried again on 0.0.24, whose notes mention a fix.
-  It needs `git`, Clang 19+, the Wayland, XCB, xkbcommon, FreeType, HarfBuzz, Fontconfig and D-Bus devel packages, and wgpu-native v29.0.1.1 headers in `/usr/local/include/webgpu`. Put only `libwgpu_native.a` in `/usr/local/lib`, so it is linked statically and the host needs nothing new.
+  Build it in a Fedora 45 distrobox, which shares the home folder and so `~/.blood`: `distrobox create --name adamite-build --image registry.fedoraproject.org/fedora:45 --additional-packages "clang lld git patch unzip wayland-devel libxcb-devel libxkbcommon-devel freetype-devel harfbuzz-devel fontconfig-devel dbus-devel"`. The script downloads wgpu-native, pinned by checksum, and links it statically, so the host needs nothing new.
   `tools/ui-touch.patch` adds touchscreens: Blood's `ui` ignores `wl_touch`, and Hyprland does not turn touch into mouse clicks. A tap clicks and a drag scrolls. Drop it once Blood does this itself.
   Install `adamite` and `adamite-gui` in the same folder.
 - Run the binary on the host: `./adamite check hyprpm`. It links only glibc.
