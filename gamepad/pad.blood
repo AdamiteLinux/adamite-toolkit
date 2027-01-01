@@ -1,0 +1,145 @@
+/// What the buttons and sticks of a controller do. Nothing here reads a device or runs a program, so the
+/// tests cover it. Ported from files/gamepad/adamite-gamepad in the image's repository.
+namespace gamepad
+
+// From linux/input-event-codes.h.
+const KEY: u32 = 1
+const AXIS: u32 = 3
+const LEFT_CLICK: u32 = 0x110
+const RIGHT_CLICK: u32 = 0x111
+const X: u64 = 0
+const Y: u64 = 1
+const RZ: u64 = 5
+const GAS: u64 = 9
+const AXES: u64 = 10
+
+// Left stick: push past ON to move the focus, back under OFF before it can again.
+const STICK_ON: f64 = 0.6
+const STICK_OFF: f64 = 0.3
+/// Milliseconds before a held left stick moves the focus again.
+const REPEAT_FIRST: u64 = 400
+const REPEAT: u64 = 150
+// Right stick: pixels per second at full tilt.
+const DEADZONE: f64 = 0.15
+const SPEED: f64 = 1600.0
+
+/// Something to do. `Ask` is for the desktop: focus or move and a direction, overview, or keyboard.
+@derive(std.Eq)
+pub enum Act {
+    Click(u32, bool),
+    Dictate,
+    Ask(str, str),
+}
+
+pub struct Pad {
+    fd: i32 = -1
+    name: str = ""
+    /// The lowest and highest value of each axis. Equal if it has no such axis.
+    low: [i32; 10] = [0; 10]
+    high: [i32; 10] = [0; 10]
+    /// Sticks from -1 to 1, the trigger from 0 to 1.
+    at: [f64; 10] = [0.0; 10]
+    /// The axes of the right stick and the right trigger.
+    right_x: u64 = 3
+    right_y: u64 = 4
+    trigger: u64 = RZ
+    /// Where the left stick points: left, right, up, down or nothing.
+    direction: str = ""
+    repeat_at: u64 = 0
+    /// Pointer movement below one pixel, carried over.
+    rest_x: f64 = 0.0
+    rest_y: f64 = 0.0
+    dictating: bool = false
+}
+
+/// Xbox controllers have a gas pedal for a trigger over Bluetooth, and then 2 and 5 can be the right stick.
+pub fn Pad.arrange(mut pad: Pad) {
+    if !pad.has(GAS) { return }
+    pad.trigger = GAS
+    if !pad.has(3) { pad.right_x = 2; pad.right_y = RZ }
+}
+
+fn Pad.has(pad: Pad, axis: u64) -> bool { pad.low[axis] < pad.high[axis] }
+
+pub fn Pad.set(mut pad: Pad, axis: u64, value: i32) {
+    if !pad.has(axis) { return }
+    let low = pad.low[axis].to_f64()
+    let share = (value.to_f64() - low) / (pad.high[axis].to_f64() - low)
+    pad.at[axis] = if axis == pad.trigger { share } else { share * 2.0 - 1.0 }
+}
+
+pub fn Pad.event(mut pad: Pad, kind: u32, code: u32, value: i32, mut acts: Vec<Act>) {
+    if kind == KEY && value != 2 {
+        let down = value == 1
+        match code {
+            0x137 => acts.push(.Click(LEFT_CLICK, down))
+            0x139 => acts.push(.Click(RIGHT_CLICK, down))
+            0x136 => if pad.dictating != down { pad.dictating = down; acts.push(.Dictate) }
+            0x220 => if down { acts.push(.Ask("move", "up")) }
+            0x221 => if down { acts.push(.Ask("move", "down")) }
+            0x222 => if down { acts.push(.Ask("move", "left")) }
+            0x223 => if down { acts.push(.Ask("move", "right")) }
+            0x13d => if down { acts.push(.Ask("overview", "")) }
+            0x13e => if down { acts.push(.Ask("keyboard", "")) }
+            _ => ()
+        }
+    }
+    if kind != AXIS { return }
+    // Most controllers report the D-pad as two axes instead of buttons.
+    if code == 0x10 && value == -1 { acts.push(.Ask("move", "left")) }
+    if code == 0x10 && value == 1 { acts.push(.Ask("move", "right")) }
+    if code == 0x11 && value == -1 { acts.push(.Ask("move", "up")) }
+    if code == 0x11 && value == 1 { acts.push(.Ask("move", "down")) }
+    let axis = code.to_u64()
+    if axis >= AXES { return }
+    let was = pad.at[axis] > 0.5
+    pad.set(axis, value)
+    let down = pad.at[axis] > 0.5
+    if axis == pad.trigger && was != down { acts.push(.Click(RIGHT_CLICK, down)) }
+}
+
+fn Pad.points(pad: Pad) -> str {
+    let (x, y) = (pad.at[X], pad.at[Y])
+    let tilt = std.num.max<f64>(x.abs(), y.abs())
+    if tilt < STICK_OFF { "" }
+    else if tilt < STICK_ON { pad.direction.clone() }
+    else if x.abs() > y.abs() { if x < 0.0 { "left" } else { "right" } }
+    else if y < 0.0 { "up" } else { "down" }
+}
+
+/// After the events that came together, or a diagonal push would go two ways.
+pub fn Pad.lean(mut pad: Pad, now: u64, mut acts: Vec<Act>) {
+    let to = pad.points()
+    if to == pad.direction { return }
+    pad.direction = to.clone()
+    if to == "" { return }
+    acts.push(.Ask("focus", to))
+    pad.repeat_at = now + REPEAT_FIRST
+}
+
+/// Whether it goes on without any new event.
+pub fn Pad.busy(pad: Pad) -> bool {
+    pad.direction != "" || speed(pad.at[pad.right_x]) != 0.0 || speed(pad.at[pad.right_y]) != 0.0
+}
+
+/// What holding the sticks does meanwhile, and how far the pointer goes.
+pub fn Pad.tick(mut pad: Pad, now: u64, elapsed: f64, mut acts: Vec<Act>) -> (i32, i32) {
+    if pad.points() == "" { pad.direction = "" }
+    if pad.direction != "" && now >= pad.repeat_at {
+        acts.push(.Ask("focus", pad.direction.clone()))
+        pad.repeat_at = now + REPEAT
+    }
+    pad.rest_x += speed(pad.at[pad.right_x]) * elapsed
+    pad.rest_y += speed(pad.at[pad.right_y]) * elapsed
+    let (x, y) = (pad.rest_x.to_i32(), pad.rest_y.to_i32())
+    pad.rest_x -= x.to_f64()
+    pad.rest_y -= y.to_f64()
+    (x, y)
+}
+
+fn speed(tilt: f64) -> f64 {
+    if tilt.abs() < DEADZONE { return 0.0 }
+    let share = (tilt.abs() - DEADZONE) / (1.0 - DEADZONE)
+    let fast = share * share * SPEED
+    if tilt < 0.0 { -fast } else { fast }
+}

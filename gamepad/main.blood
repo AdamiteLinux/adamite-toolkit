@@ -1,0 +1,213 @@
+/// Drives niri or Hyprland with a game controller.
+///
+/// Left stick: move focus (hold to keep moving). D-pad: move the window. L3 (press the left stick): overview.
+/// R3: touch keyboard. LB: hold to dictate with Blood Hex. Right stick: mouse pointer, RB: left click, RT:
+/// right click. While an app that reads the controller itself has focus (OWN), only the pointer and clicks work.
+///
+/// Nothing is grabbed, so the focused app sees the controller too. It's meant for the desktop: play games in a
+/// separate session. Only the touch keyboard grabs it while it's open, to type with it. Controllers can come and
+/// go while it runs.
+namespace gamepad
+
+extern service Native {
+    fn open(path: [u8]) -> i32 = "blood_gamepad_open"
+    fn close(fd: i32) = "blood_gamepad_close"
+    fn axis(fd: i32, axis: u32, mut out: [i32]) -> bool = "blood_gamepad_axis"
+    fn read(fd: i32, mut out: [i32]) -> i32 = "blood_gamepad_read"
+    fn watch() -> i32 = "blood_gamepad_watch"
+    fn plugged(fd: i32) -> bool = "blood_gamepad_plugged"
+    fn wait(fds: [i32], ms: i32) = "blood_gamepad_wait"
+    fn mouse_open() -> i32 = "blood_gamepad_mouse_open"
+    fn click(mouse: i32, button: u32, down: bool) = "blood_gamepad_click"
+    fn move_by(mouse: i32, x: i32, y: i32) = "blood_gamepad_move"
+}
+
+/// The app that reads the controller itself.
+const OWN: str = "adamite-installer"
+/// Milliseconds between pointer updates, only while a stick is pushed.
+const TICK: i32 = 10
+
+/// What an `Ask` does on Hyprland, in its Lua. Without a window in that direction Hyprland would focus any other
+/// one, so this looks first, and goes to the workspace above or below instead, as niri does. It returns what is
+/// left for hyprland() to do. Hyprland has no overview: Noctalia's window switcher stands in for it.
+const HYPRLAND: str = r#"
+for _, layer in ipairs(hl.get_layers()) do
+  if layer.namespace == "noctalia-window-switcher" then return "switcher" end
+end
+local window = hl.get_active_window()
+if window and own:find(" " .. window.class .. " ", 1, true) then return "own" end
+if verb ~= "focus" and verb ~= "move" then return verb end
+
+local vertical = direction == "up" or direction == "down"
+local along, across = vertical and "y" or "x", vertical and "x" or "y"
+local back = direction == "up" or direction == "left"
+local here = hl.get_active_workspace()
+for _, other in ipairs(window and hl.get_windows() or {}) do
+  local first, second = other, window
+  if not back then first, second = window, other end
+  if other.address ~= window.address and other.workspace and other.workspace.id == here.id and not other.hidden
+      and first.at[along] + first.size[along] <= second.at[along]
+      and other.at[across] < window.at[across] + window.size[across]
+      and window.at[across] < other.at[across] + other.size[across] then
+    hl.dispatch(verb == "focus" and hl.dsp.focus({ direction = direction })
+      or hl.dsp.window.move({ direction = direction }))
+    return "done"
+  end
+end
+if not vertical or (verb == "move" and not window) then return "done" end
+if not back and not window then
+  -- One empty workspace at the end is enough.
+  local last = true
+  for _, workspace in ipairs(hl.get_workspaces()) do last = last and workspace.id <= here.id end
+  if last then return "done" end
+end
+local to = { workspace = back and "r-1" or "r+1" }
+hl.dispatch(verb == "focus" and hl.dsp.focus(to) or hl.dsp.window.move(to))
+return "done"
+"#
+
+pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let desktop = std.sys.Env.var("XDG_CURRENT_DESKTOP") ?? ""
+    // Hyprland tells systemd both while it starts this, so the first try can be too early. systemd tries again.
+    let on_hyprland = desktop == "Hyprland" && std.sys.Env.var("HYPRLAND_INSTANCE_SIGNATURE") is .Some(_)
+    if desktop != "niri" && !on_hyprland {
+        std.sys.Stdio.eprintln("Neither niri nor Hyprland is running")
+        return 1
+    }
+    provide { Native } { run(on_hyprland) }
+}
+
+fn run(on_hyprland: bool) -> u8 needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio, Native } {
+    let mouse = Native.mouse_open()
+    if mouse < 0 { std.sys.Stdio.eprintln("No access to /dev/uinput, so the right stick won't move the pointer") }
+    let watch = Native.watch()
+    let pads: Vec<Pad> = []
+    look(mut pads)
+    let last = std.sys.Clock.now()
+    while true {
+        let fds: Vec<i32> = [watch]
+        for pad in pads { fds.push(pad.fd) }
+        Native.wait(fds[0..], if pads.any({ pad => pad.busy() }) { TICK } else { -1 })
+
+        let acts: Vec<Act> = []
+        let i: u64 = 0
+        while i < pads.len() {
+            if pads[i].read(mut acts) { i += 1; continue }
+            // Unplugged. What it held ends too.
+            if pads[i].dictating { acts.push(.Dictate) }
+            Native.close(pads[i].fd)
+            let _ = try pads.remove(i)
+        }
+        if Native.plugged(watch) { look(mut pads) }
+
+        let now = std.sys.Clock.now()
+        let elapsed = std.num.min<f64>((now - last).to_f64() / 1000000000.0, 0.05)
+        last = now
+        for i in 0..pads.len() {
+            if !pads[i].busy() || !pads[i].refresh() { continue }
+            let (x, y) = pads[i].tick(now / 1000000, elapsed, mut acts)
+            if mouse >= 0 && (x != 0 || y != 0) { Native.move_by(mouse, x, y) }
+        }
+        for act in acts {
+            match act {
+                .Click(button, down) => if mouse >= 0 { Native.click(mouse, button, down) }
+                .Dictate => { let _ = command(["/usr/bin/blood-hex", "dictation", "toggle"]) }
+                .Ask(verb, direction) => if on_hyprland { hyprland(verb, direction) } else { niri(verb, direction) }
+            }
+        }
+    }
+    0
+}
+
+/// Opens the controllers that weren't yet.
+fn look(mut pads: Vec<Pad>) needs { std.sys.Fs, Native } {
+    for entry in (try std.sys.Fs.list("/dev/input")).ok() ?? [] {
+        let name = entry.name
+        if !name.starts_with("event") || pads.any({ pad => pad.name == name }) { continue }
+        let fd = Native.open(std.bytes.of_str("/dev/input/$name"))
+        if fd < 0 { continue }
+        let pad = Pad { fd, name: name.clone() }
+        for axis in 0..AXES {
+            let about: [i32; 3] = [0; 3]
+            if Native.axis(fd, axis.to_u32(), mut about) { pad.low[axis] = about[1]; pad.high[axis] = about[2] }
+        }
+        pad.arrange()
+        pads.push(move pad)
+    }
+}
+
+/// Takes what it did since the last time. False if it was unplugged.
+fn Pad.read(mut pad: Pad, mut acts: Vec<Act>) -> bool needs { std.sys.Clock, Native } {
+    let events: [i32; 96] = [0; 96]
+    let count = Native.read(pad.fd, mut events)
+    if count < 0 { return false }
+    for e in 0..count.to_u64() { pad.event(events[e * 3].to_u32(), events[e * 3 + 1].to_u32(), events[e * 3 + 2], mut acts) }
+    if count > 0 { pad.lean(std.sys.Clock.now() / 1000000, mut acts) }
+    true
+}
+
+/// Asks where the sticks are. While the keyboard has grabbed the controller nobody says that they were let go,
+/// and the pointer would never stop. False if it was unplugged.
+fn Pad.refresh(mut pad: Pad) -> bool needs { Native } {
+    for axis in [X, Y, pad.right_x, pad.right_y] {
+        if !pad.has(axis) { continue }
+        let about: [i32; 3] = [0; 3]
+        if !Native.axis(pad.fd, axis.to_u32(), mut about) { return false }
+        pad.set(axis, about[0])
+    }
+    true
+}
+
+/// What a program says, or nothing if it fails. It gets 5 seconds, since the controller waits meanwhile.
+fn command(argv: [str]) -> str needs { std.sys.Process } {
+    let cmd = std.sys.command(argv[0])
+    for i in 1..argv.len() { std.sys.arg(mut cmd, argv[i]) }
+    cmd.timeout_ns = 5000000000
+    if (try std.sys.Process.run_status(cmd)).ok() is .Some(out) { out.stdout.trim().clone() } else { "" }
+}
+
+fn open_keyboard() needs { std.sys.Process } {
+    // setsid leaves it running. It gets no pipe from here, or this would wait until the keyboard closes.
+    let cmd = std.sys.command("setsid")
+    std.sys.arg(mut cmd, "-f")
+    std.sys.arg(mut cmd, "adamite-keyboard")
+    cmd.stdout = .Inherit
+    cmd.stderr = .Inherit
+    let _ = try std.sys.Process.run_status(cmd)
+}
+
+fn niri(verb: str, direction: str) needs { std.sys.Process } {
+    let focused = command(["niri", "msg", "--json", "focused-window"])
+    let window = (try std.json.Value.parse(focused)).ok() ?? .Null
+    if window.get_view("app_id") is .Some(id) && id.to_owned().as_str() == .Some(OWN) { return }
+    if verb == "keyboard" { open_keyboard(); return }
+    let _ = command(["niri", "msg", "action", niri_action(verb, direction)])
+}
+
+fn niri_action(verb: str, direction: str) -> str {
+    match "$verb $direction" {
+        "focus left" => "focus-column-left"
+        "focus right" => "focus-column-right"
+        "focus up" => "focus-window-or-workspace-up"
+        "focus down" => "focus-window-or-workspace-down"
+        "move left" => "move-column-left"
+        "move right" => "move-column-right"
+        "move up" => "move-window-up-or-to-workspace-up"
+        "move down" => "move-window-down-or-to-workspace-down"
+        _ => "toggle-overview"
+    }
+}
+
+fn hyprland(verb: str, direction: str) needs { std.sys.Process, std.sys.Stdio } {
+    let left = command(["hyprctl", "repl", "local verb, direction, own = \"$verb\", \"$direction\", \" $OWN \"$HYPRLAND"])
+    match left {
+        "switcher" => if verb == "focus" || verb == "overview" {
+            let key = match direction { "left" | "up" => "Left", "right" | "down" => "Right", _ => "Return" }
+            let _ = command(["wtype", "-k", key])
+        }
+        "overview" => { let _ = command(["noctalia", "msg", "window-switcher", "all"]) }
+        "keyboard" => open_keyboard()
+        "own" | "done" => ()
+        _ => std.sys.Stdio.eprintln("Hyprland: $left")
+    }
+}

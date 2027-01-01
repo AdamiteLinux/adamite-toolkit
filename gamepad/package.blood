@@ -1,0 +1,12 @@
+Package {
+    name: "gamepad"
+    version: "0.1.0"
+    entry: "gamepad.main"
+    ffi: Ffi {
+        symbols: ["blood_gamepad_*"]
+        linux: Link {
+            c_sources: ["native/gamepad.c"]
+            c_flags: ["-std=c23", "-Wall", "-Wextra"]
+        }
+    }
+}
