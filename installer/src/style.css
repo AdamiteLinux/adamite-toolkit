@@ -1,0 +1,272 @@
+/* Adamite's dark turquoise. The tall controls are for fingers. */
+:root {
+  --accent-color: #40e0d0;
+  --accent-bg-color: #40e0d0;
+  --accent-fg-color: #121716;
+  --window-bg-color: #121716;
+  --window-fg-color: #dde4e2;
+  --popover-bg-color: #1e2524;
+  --popover-fg-color: #dde4e2;
+  --dialog-bg-color: #1e2524;
+  --dialog-fg-color: #dde4e2;
+}
+
+window {
+  font-size: 13pt;
+}
+
+button,
+entry {
+  min-height: 46px;
+  min-width: 46px;
+}
+
+/* Or the white line below fades in and out, so every key feels slower. */
+button,
+entry,
+row,
+checkbutton {
+  transition: none;
+}
+
+/* Where the controller or the keyboard is has to be clear from a sofa. */
+/* GTK hides this after a few seconds, but with a controller it's the only way to see where you are. */
+.gamepad button:focus,
+.gamepad row:focus,
+.gamepad checkbutton:focus,
+button:focus-visible,
+entry:focus-within,
+row:focus-visible,
+checkbutton:focus-visible {
+  outline: 3px solid white;
+  outline-offset: -3px;
+}
+
+.bar {
+  min-height: 62px;
+  padding: 4px 14px;
+}
+
+.bar-button {
+  min-width: 96px;
+  padding: 0 18px;
+  border-radius: 14px;
+  font-size: 14pt;
+}
+
+.typing .bar-button.opens-keys {
+  background: rgb(64 224 208 / 25%);
+}
+
+.page {
+  padding: 6px 18px 14px;
+}
+
+.card {
+  border-radius: 14px;
+  background: #1e2524;
+}
+
+list {
+  background: none;
+}
+
+row {
+  min-height: 48px;
+  padding: 0 14px;
+  border-radius: 10px;
+}
+
+row:selected {
+  background: rgb(64 224 208 / 25%);
+}
+
+row .disk,
+row .wifi {
+  padding: 12px 0;
+}
+
+/* The internet: a card that says how it's connected, and one for the password. */
+.net-status,
+.join {
+  padding: 14px 16px;
+}
+
+.net-icon {
+  min-width: 48px;
+  min-height: 48px;
+  border-radius: 999px;
+  background: rgb(255 255 255 / 8%);
+}
+
+.net-icon.on,
+row .connected {
+  color: #40e0d0;
+}
+
+.net-icon.on {
+  background: rgb(64 224 208 / 18%);
+}
+
+.wordmark {
+  margin: 6px 0;
+}
+
+/* Which controls work: a ticked circle, or an empty one that says it's missing. */
+.control {
+  padding: 12px 16px;
+}
+
+.control + .control {
+  border-top: 1px solid rgb(255 255 255 / 7%);
+}
+
+.control .tick {
+  min-width: 28px;
+  min-height: 28px;
+  border-radius: 999px;
+  border: 2px solid rgb(255 255 255 / 25%);
+  color: transparent;
+}
+
+.control > :not(.tick):not(.missing) {
+  opacity: 0.6;
+}
+
+.control .missing {
+  opacity: 0.8;
+}
+
+.has-touch .touch .tick,
+.gamepad .controller .tick,
+.has-physical .physical .tick {
+  border-color: #40e0d0;
+  background: #40e0d0;
+  color: #121716;
+}
+
+.has-touch .touch > *,
+.gamepad .controller > *,
+.has-physical .physical > * {
+  opacity: 1;
+}
+
+.has-touch .touch .missing,
+.gamepad .controller .missing,
+.has-physical .physical .missing {
+  opacity: 0;
+}
+
+/* Power, at the top right, and its choices, which cover the whole window. As in adamite-greeter. */
+button.corner {
+  min-height: 54px;
+  padding: 5px 14px;
+  border-radius: 16px;
+  font-size: 15pt;
+  font-weight: bold;
+  -gtk-icon-size: 24px;
+}
+
+dialog.power dimming {
+  background: var(--window-bg-color);
+}
+
+dialog.power sheet {
+  background: none;
+  border-radius: 0;
+  box-shadow: none;
+  outline: none;
+}
+
+button.power-choice {
+  min-width: 140px;
+  min-height: 140px;
+}
+
+.warning-box {
+  padding: 10px 14px;
+  border-radius: 12px;
+  background: #4a3a12;
+  color: #ffe9b0;
+}
+
+button.choice {
+  min-width: 260px;
+  min-height: 64px;
+  border-radius: 16px;
+  font-size: 15pt;
+}
+
+button.start {
+  min-height: 64px;
+  padding: 0;
+  border-radius: 16px;
+  font-size: 15pt;
+}
+
+button.start overlay {
+  border-radius: 16px;
+}
+
+/* Fills the button while it's held. */
+.filling,
+.filling > trough,
+.filling > trough > progress {
+  min-height: 64px;
+  border-radius: 16px;
+}
+
+.filling > trough {
+  background: none;
+}
+
+.filling > trough > progress {
+  background: rgb(255 147 140 / 35%);
+}
+
+.log {
+  padding: 10px;
+  background: none;
+  font-size: 10pt;
+}
+
+/* Room for the picture after the name. */
+.gamepad .badged > button.bar-button {
+  padding-right: 40px;
+}
+
+.badged > .badge {
+  margin: 0 12px 0 0;
+}
+
+/* Only where the button does what it says: B closes the keyboard while that's open, and A presses
+   what has the focus. */
+.typing .badged > .back + .badge,
+window:not(.typing) .badged > .opens-keys + .badge,
+.badged > .start:not(:focus) + .badge {
+  opacity: 0;
+}
+
+.badged > .suggested-action + .badge {
+  color: #121716;
+}
+
+.part-bar {
+  border-radius: 10px;
+  background: alpha(white, 0.04);
+}
+
+.swatch {
+  border-radius: 4px;
+}
+.swatch.free { background: alpha(white, 0.12); }
+.swatch.adamite { background: rgb(64, 224, 209); }
+.swatch.efi { background: rgb(230, 166, 51); }
+.swatch.ntfs { background: rgb(84, 133, 219); }
+.swatch.linux { background: rgb(128, 184, 97); }
+.swatch.other { background: rgb(140, 140, 153); }
+
+.kinds togglebutton:checked {
+  background: var(--accent-bg-color);
+  color: var(--accent-fg-color);
+}

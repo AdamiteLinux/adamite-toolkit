@@ -1,0 +1,26 @@
+[Unit]
+Description=Adamite's installer
+Wants=systemd-logind.service
+After=systemd-logind.service plymouth-quit.service dbus.socket
+# If the window can't open, or crashes, Fedora's installer is still there.
+OnFailure=anaconda.target
+OnFailureJobMode=isolate
+
+[Service]
+WorkingDirectory=/root
+# The second folder turns off GNOME's shortcuts, such as the one that closes a window.
+Environment=HOME=/root LANG=C.UTF-8 GIO_USE_VFS=local XDG_DATA_DIRS=/usr/share/anaconda/window-manager:/usr/share
+# Fedora leaves the driver for most game controllers off the ISO. Its version has to match the kernel.
+ExecStartPre=-/usr/bin/modprobe ff-memless
+ExecStartPre=-/usr/bin/insmod /usr/lib/adamite-installer/%v/xpad.ko.xz
+ExecStartPre=/usr/bin/chvt 7
+ExecStart=/usr/bin/gnome-kiosk --wayland --no-x11 /usr/bin/adamite-installer
+# A session on a console of its own. On the first six, logind starts a shell. Fedora's installer uses
+# run-in-new-session, which never ends if the window crashes.
+PAMName=anaconda
+TTYPath=/dev/tty7
+TTYReset=yes
+TTYVHangup=yes
+StandardInput=tty-fail
+StandardOutput=journal
+Environment=XDG_SESSION_TYPE=wayland
