@@ -1,7 +1,10 @@
 # gamepad
 
-`adamite-gamepad`: drives niri and Hyprland with a game controller. Ported from `files/gamepad/adamite-gamepad` in the
-image's repository, which is still the one Adamite ships, with the service that starts it.
+`adamite-gamepad`: drives niri and Hyprland with a game controller. Adamite ships it as `adamite-gamepad` in
+`adamite-pkgs`. The service that starts it is in the image's repository, in `files/gamepad`. Ported from a Python program
+that was there too.
+
+To release it, change the version in `package.blood` and tag it `gamepad-v<version>`.
 
 - `pad.blood`: what buttons and sticks do. It touches nothing, so the tests cover it.
 - `main.blood`: reads the controllers and tells the desktop.
