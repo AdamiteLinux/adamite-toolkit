@@ -1,0 +1,49 @@
+namespace keyboard
+
+// Types into whatever window has the focus, as a keyboard of its own with its own layout. So it doesn't
+// matter which layout the real keyboard has. Ported from keyboard/src/typing.rs.
+
+/// The part in native/keyboard.c.
+extern service Native {
+    fn type_open(layout: [u8]) -> i32 = "blood_keyboard_type_open"
+    fn type_press(key: u32, held: u32) -> bool = "blood_keyboard_type_press"
+    fn type_close() = "blood_keyboard_type_close"
+    fn pad_open(path: [u8], alone: bool, mut range: [i32]) -> i32 = "blood_keyboard_pad_open"
+    fn pad_read(fd: i32, mut out: [i32]) -> i32 = "blood_keyboard_pad_read"
+    fn pad_close(fd: i32) = "blood_keyboard_pad_close"
+}
+
+pub struct CantType { pub why: str }
+
+pub struct Typist {
+    priv keys: Map<u32, Key>,
+}
+
+/// One at a time. `close` it when done.
+pub fn Typist.open() -> Typist needs { Native } fails { CantType } {
+    let layout = build()
+    let result = Native.type_open(std.bytes.of_str(layout.text))
+    if result == 1 { fail CantType { why: "there's no Wayland desktop" } }
+    if result == 2 { fail CantType { why: "this desktop has no virtual-keyboard" } }
+    if result != 0 { fail CantType { why: "the desktop refused the layout" } }
+    Typist { keys: layout.keys }
+}
+
+pub fn Typist.close(move _typist: Typist) needs { Native } { Native.type_close() }
+
+/// Types what was pressed. False if the desktop is gone.
+pub fn Typist.press(typist: Typist, press: Press) -> bool needs { Native } {
+    match press {
+        .Char(c) => typist.char(c),
+        .Swap(_, c) => Native.type_press(BACKSPACE, 0) && typist.char(c),
+        .Backspace => Native.type_press(BACKSPACE, 0),
+        .Enter => Native.type_press(ENTER, 0),
+    }
+}
+
+priv fn Typist.char(typist: Typist, c: u32) -> bool needs { Native } {
+    match (try typist.keys.get(c)).ok() {
+        .Some(key) => Native.type_press(key.code, key.held),
+        .None => true,
+    }
+}

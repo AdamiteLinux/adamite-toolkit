@@ -1,0 +1,206 @@
+namespace keyboard
+
+// The buttons and the left stick of game controllers. Compositors don't pass them on, so this reads them
+// from the kernel. logind lets the user of the active screen do that. Ported from keyboard/src/gamepad.rs.
+
+// From linux/input-event-codes.h.
+const KEY: u32 = 1
+const AXIS: u32 = 3
+const SOUTH: u32 = 0x130
+const TRIGGER: u32 = 0x138
+const NO_AXIS: u32 = 0xFFFF
+
+/// What a controller has, and which of its triggers are down.
+@derive(Copy)
+pub struct Pad {
+    // The axes of the left and right trigger. Some controllers have buttons for them instead.
+    priv left: u32 = NO_AXIS
+    priv right: u32 = NO_AXIS
+    priv left_down: bool = false
+    priv right_down: bool = false
+    // Sony's controllers name X and Y by their place, and the others by the letter on them.
+    priv swapped: bool = false
+    // The lowest and highest value of the left stick, sideways and up and down. Equal if not known.
+    priv range: [i32; 4] = [0, 0, 0, 0]
+    // Where the left stick is, from -1 to 1, and the direction that counts as.
+    priv x: f64 = 0.0
+    priv y: f64 = 0.0
+    priv tilt: Button = Button.Released
+}
+
+/// Knows a controller by what the kernel says about it in /sys.
+fn Pad.known(keys: str, axes: str, vendor: str) -> Option<Pad> {
+    if !has(keys, SOUTH) { return .None }
+    let pad = Pad { swapped: vendor.trim() == "054c" }
+    if has(keys, TRIGGER) { return .Some(pad) }
+    if has(axes, 9) && has(axes, 10) {
+        // The gas and the brake, over Bluetooth. Then 2 and 5 are the right stick.
+        pad.left = 10
+        pad.right = 9
+    } else if has(axes, 2) && has(axes, 5) && has(axes, 3) {
+        pad.left = 2
+        pad.right = 5
+    }
+    .Some(pad)
+}
+
+/// Whether a list of codes from /sys has this one. It's in hexadecimal words of 64 bits, the last one first.
+fn has(codes: str, code: u32) -> bool {
+    let words = codes.trim().split(" ")
+    let back = (code / 64).to_u64()
+    if back >= words.len() { return false }
+    let word: u64 = 0
+    for c in code_points(words[words.len() - 1 - back]) {
+        let digit = if c >= 48 && c <= 57 { c - 48 } else if c >= 97 && c <= 102 { c - 87 } else { return false }
+        word = (word << 4) | digit.to_u64()
+    }
+    (word >> (code % 64)) & 1 == 1
+}
+
+/// The left stick as a D-pad. It has to go far to count, and stays that way until it's nearly back, or
+/// a shaky hand would move twice.
+fn Pad.lean(mut pad: Pad, axis: u32, value: i32) -> Option<Button> {
+    let at = axis.to_u64() * 2
+    let low = pad.range[at].to_f64()
+    let high = pad.range[at + 1].to_f64()
+    if low >= high { return .None }
+    let to = (2.0 * value.to_f64() - low - high) / (high - low)
+    if axis == 0 { pad.x = to } else { pad.y = to }
+    let (x, y) = (pad.x, pad.y)
+    let far = match pad.tilt {
+        .Up => -y,
+        .Left => -x,
+        .Down => y,
+        .Right => x,
+        _ => 0.0,
+    }
+    if far > 0.4 { return .None }
+    let (wide, tall) = (x.abs(), y.abs())
+    let new = if wide < 0.6 && tall < 0.6 { Button.Released }
+        else if wide > tall { if x < 0.0 { Button.Left } else { Button.Right } }
+        else if y < 0.0 { Button.Up } else { Button.Down }
+    if new == pad.tilt { return .None }
+    pad.tilt = new
+    .Some(new)
+}
+
+/// What an event of the kernel means, if anything.
+fn Pad.event(mut pad: Pad, kind: u32, code: u32, value: i32) -> Option<Button> {
+    if kind == AXIS && (code == pad.left || code == pad.right) {
+        // Full is 255 for some and 1023 or more for others. It has to come back a bit before the next press.
+        let left = code == pad.left
+        let was = if left { pad.left_down } else { pad.right_down }
+        let down = value > (if was { 50 } else { 100 })
+        if down == was { return .None }
+        if left { pad.left_down = down } else { pad.right_down = down }
+        return .Some(if !down { Button.Released } else if left { Button.Lt } else { Button.Rt })
+    }
+    if is_stick(kind, code) { return pad.lean(code, value) }
+    if kind == AXIS && (code == 0x10 || code == 0x11) {
+        return match value {
+            0 => .Some(Button.Released),
+            -1 => .Some(if code == 0x11 { Button.Up } else { Button.Left }),
+            1 => .Some(if code == 0x11 { Button.Down } else { Button.Right }),
+            _ => .None,
+        }
+    }
+    if kind != KEY { return .None }
+    if value == 0 { return .Some(Button.Released) }
+    if value != 1 { return .None }
+    match code {
+        0x220 => .Some(Button.Up),
+        0x222 => .Some(Button.Left),
+        0x221 => .Some(Button.Down),
+        0x223 => .Some(Button.Right),
+        0x138 => .Some(Button.Lt),
+        0x139 => .Some(Button.Rt),
+        0x136 => .Some(Button.Lb),
+        0x137 => .Some(Button.Rb),
+        0x133 | 0x134 => .Some(if (code == 0x134) != pad.swapped { Button.Y } else { Button.X }),
+        0x13a => .Some(Button.View),
+        0x13b => .Some(Button.Menu),
+        0x130 => .Some(Button.A),
+        0x131 => .Some(Button.B),
+        _ => .None,
+    }
+}
+
+fn is_stick(kind: u32, code: u32) -> bool { kind == AXIS && code < 2 }
+
+struct Open {
+    name: str
+    fd: i32
+    pad: Pad
+}
+
+/// The controllers that are connected.
+pub struct Pads {
+    priv open: Vec<Open> = []
+}
+
+pub fn Pads.any(pads: Pads) -> bool { pads.open.len() > 0 }
+
+/// The files that have something to read when a button is pressed.
+pub fn Pads.files(pads: Pads) -> Vec<i32> {
+    let out: Vec<i32> = []
+    for one in pads.open { out.push(one.fd) }
+    out
+}
+
+/// Opens the controllers that weren't yet. Call it every few seconds: one that was just connected isn't
+/// allowed right away, and SELinux doesn't let this be told about new ones. With `alone`, no other program
+/// gets anything from them meanwhile.
+pub fn Pads.look(mut pads: Pads, alone: bool) needs { Native, std.sys.Fs } {
+    for entry in (try std.sys.Fs.list("/sys/class/input")).ok() ?? [] {
+        let name = entry.name
+        if !name.starts_with("event") || pads.open.any({ one => one.name == name }) { continue }
+        let about = "/sys/class/input/$name/device"
+        let keys = (try std.sys.Fs.read_text("$about/capabilities/key")).ok() ?? ""
+        let axes = (try std.sys.Fs.read_text("$about/capabilities/abs")).ok() ?? ""
+        let vendor = (try std.sys.Fs.read_text("$about/id/vendor")).ok() ?? ""
+        if Pad.known(keys, axes, vendor) is .Some(pad) { pads.add(name, "/dev/input/$name", pad, alone) }
+    }
+}
+
+priv fn Pads.add(mut pads: Pads, name: str, path: str, pad: Pad, alone: bool) needs { Native } {
+    let range: [i32; 4] = [0, 0, 0, 0]
+    let fd = Native.pad_open(std.bytes.of_str(path), alone, mut range)
+    if fd < 0 { return }
+    pads.open.push(Open { name: name.clone(), fd, pad: Pad { range, ..pad } })
+}
+
+/// The buttons pressed since the last time, and whether each was really the stick. Never waits.
+pub fn Pads.read(mut pads: Pads) -> Vec<(Button, bool)> needs { Native, std.sys.Env, std.sys.Fs } {
+    let out: Vec<(Button, bool)> = []
+    let i: u64 = 0
+    while i < pads.open.len() {
+        let events: [i32; 96] = [0; 96]
+        let count = Native.pad_read(pads.open[i].fd, mut events)
+        if count < 0 {
+            // It was unplugged.
+            Native.pad_close(pads.open[i].fd)
+            let _ = try pads.open.remove(i)
+            out.push((Button.Released, false))
+            continue
+        }
+        for e in 0..count.to_u64() {
+            let (kind, code) = (events[e * 3].to_u32(), events[e * 3 + 1].to_u32())
+            if pads.open[i].pad.event(kind, code, events[e * 3 + 2]) is .Some(button) {
+                if button == Button.Released || on_screen() { out.push((button, is_stick(kind, code))) }
+            }
+        }
+        i = i + 1
+    }
+    out
+}
+
+pub fn Pads.close(move pads: Pads) needs { Native } {
+    for one in pads.open { Native.pad_close(one.fd) }
+}
+
+/// Whether this session is on the screen, and not another one or a text login.
+fn on_screen() -> bool needs { std.sys.Env, std.sys.Fs } {
+    let .Some(ours) = std.sys.Env.var("XDG_VTNR") else { return true }
+    let shown = (try std.sys.Fs.read_text("/sys/class/tty/tty0/active")).ok() ?? ""
+    shown.trim() == "tty$ours"
+}

@@ -1,0 +1,78 @@
+namespace keyboard
+
+// As the kernel lists them for an Xbox 360 controller, which the ROG Ally's also says it is.
+const XBOX_KEYS: str = "7cdb000000000000 0 0 0 0"
+const XBOX_AXES: str = "3003f"
+
+fn pressed(pad: Pad, events: [(u32, u32, i32)]) -> Vec<Button> {
+    let pad = pad
+    let out: Vec<Button> = []
+    for (kind, code, value) in events {
+        if pad.event(kind, code, value) is .Some(button) { out.push(button) }
+    }
+    out
+}
+
+test "every button" {
+    let pad = Pad.known(XBOX_KEYS, XBOX_AXES, "045e\n") ?? Pad {}
+    let events: Vec<(u32, u32, i32)> = [
+        (AXIS, 0x11, -1), (AXIS, 0x10, -1), (AXIS, 0x11, 1), (AXIS, 0x10, 1), (AXIS, 0x10, 0),
+        (AXIS, 2, 255), (AXIS, 5, 255), (KEY, 0x136, 1), (KEY, 0x136, 0), (KEY, 0x137, 1),
+        (KEY, 0x134, 1), (KEY, 0x133, 1), (KEY, 0x13a, 1), (KEY, 0x13b, 1), (KEY, SOUTH, 1),
+        (KEY, SOUTH, 0), (KEY, 0x131, 1),
+        // Pressing a stick does nothing, nor does moving one without knowing how far it goes.
+        (AXIS, 0, 30000), (AXIS, 4, -30000), (KEY, 0x13d, 1),
+    ]
+    assert pressed(pad, events) == [
+        Button.Up, Button.Left, Button.Down, Button.Right, Button.Released, Button.Lt, Button.Rt,
+        Button.Lb, Button.Released, Button.Rb, Button.Y, Button.X, Button.View, Button.Menu, Button.A,
+        Button.Released, Button.B,
+    ]
+}
+
+test "a trigger acts once per pull" {
+    let pad = Pad.known(XBOX_KEYS, XBOX_AXES, "045e") ?? Pad {}
+    let events: Vec<(u32, u32, i32)> = []
+    for v in [20i32, 90, 130, 255, 110, 90, 130, 30, 0, 140] { events.push((AXIS, 2, v)) }
+    // 90 is still down, since it only comes back under 50.
+    assert pressed(pad, events) == [Button.Lt, Button.Released, Button.Lt]
+}
+
+test "the stick is a pad" {
+    let moves: Vec<(u32, i32)> = [
+        (0, 12000), // not far enough
+        (0, 30000), // right
+        (1, 31000), // and a bit more down, but still right
+        (0, 20000), // shaking
+        (0, 3000), // now only down
+        (1, 0), // let go
+        (1, -32768), // up
+        (1, 100),
+    ]
+    // Xbox controllers, the same over Bluetooth, and Sony's.
+    for (low, high) in [(-32768i32, 32767i32), (0i32, 65535i32), (0i32, 255i32)] {
+        let pad = Pad.known(XBOX_KEYS, XBOX_AXES, "045e") ?? Pad {}
+        pad.range = [low, high, low, high]
+        let events: Vec<(u32, u32, i32)> = []
+        for (axis, v) in moves {
+            let along = (v + 32768).to_f64() / 65535.0 * (high - low).to_f64()
+            events.push((AXIS, axis, low + along.to_i32()))
+        }
+        assert pressed(pad, events) == [Button.Right, Button.Down, Button.Released, Button.Up, Button.Released]
+    }
+}
+
+test "other controllers" {
+    // Sony's has buttons for the triggers as well, and its square is where X is.
+    let sony = Pad.known("7fdb000000000000 0 0 0 0", XBOX_AXES, "054c\n") ?? Pad {}
+    let events: Vec<(u32, u32, i32)> = [(AXIS, 2, 255), (KEY, TRIGGER, 1), (KEY, 0x133, 1), (KEY, 0x134, 1)]
+    assert pressed(sony, events) == [Button.Lt, Button.Y, Button.X]
+    // Over Bluetooth, 2 and 5 can be the right stick.
+    let wireless = Pad.known(XBOX_KEYS, "30627", "045e") ?? Pad {}
+    let events: Vec<(u32, u32, i32)> = [(AXIS, 2, 32768), (AXIS, 10, 1023), (AXIS, 9, 1023)]
+    assert pressed(wireless, events) == [Button.Lt, Button.Rt]
+    // A keyboard and a mouse.
+    for keys in ["1000000000007 ff9f207ac14057ff febeffdfffefffff fffffffffffffffe", "ff0000 0 0 0 0"] {
+        assert Pad.known(keys, "0", "0001") is .None
+    }
+}

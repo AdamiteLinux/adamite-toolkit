@@ -1,4 +1,14 @@
 Package {
     name: "keyboard"
     version: "0.1.0"
+    ffi: Ffi {
+        symbols: ["blood_keyboard_*"]
+        linux: Link {
+            // virtual-keyboard.c and .h are what wayland-scanner makes of the .xml beside them.
+            c_sources: ["native/keyboard.c", "native/virtual-keyboard.c"]
+            include_dirs: ["native"]
+            c_flags: ["-std=c23", "-Wall", "-Wextra"]
+            libs: ["wayland-client"]
+        }
+    }
 }
