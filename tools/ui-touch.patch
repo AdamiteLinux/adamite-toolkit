@@ -1,8 +1,8 @@
 diff --git a/pkg/ui/linux/shell_linux.h b/pkg/ui/linux/shell_linux.h
-index 7d1373e..40aa5b7 100644
+index a200655..1fb54f7 100644
 --- a/pkg/ui/linux/shell_linux.h
 +++ b/pkg/ui/linux/shell_linux.h
-@@ -144,6 +144,11 @@ typedef struct LinuxShell {
+@@ -151,6 +151,11 @@ typedef struct LinuxShell {
      uint32_t              wl_seat_ver;
      struct wl_keyboard   *wl_kbd;
      struct wl_pointer    *wl_ptr;
@@ -15,10 +15,10 @@ index 7d1373e..40aa5b7 100644
      struct wp_cursor_shape_device_v1 *cur_dev;
      uint32_t              cur_kind;
 diff --git a/pkg/ui/linux/wayland_linux.c b/pkg/ui/linux/wayland_linux.c
-index c0696bc..3dbca47 100644
+index 64debaa..982b1db 100644
 --- a/pkg/ui/linux/wayland_linux.c
 +++ b/pkg/ui/linux/wayland_linux.c
-@@ -747,6 +747,78 @@ static void release_wl_pointer(LinuxShell *s) {
+@@ -943,6 +943,78 @@ static void release_wl_pointer(LinuxShell *s) {
      s->wl_ptr = NULL;
  }
  
@@ -97,7 +97,7 @@ index c0696bc..3dbca47 100644
  static void seat_caps(void *d, struct wl_seat *seat, uint32_t caps) {
      LinuxShell *s = d;
      if (!s->no_key && (caps & WL_SEAT_CAPABILITY_KEYBOARD)) {
-@@ -765,6 +837,14 @@ static void seat_caps(void *d, struct wl_seat *seat, uint32_t caps) {
+@@ -961,6 +1033,14 @@ static void seat_caps(void *d, struct wl_seat *seat, uint32_t caps) {
      } else if (s->wl_ptr) {
          release_wl_pointer(s);
      }
@@ -112,8 +112,8 @@ index c0696bc..3dbca47 100644
  }
  static void seat_name(void *d, struct wl_seat *seat, const char *name) { (void)d; (void)seat; (void)name; }
  static const struct wl_seat_listener seat_l = { .capabilities = seat_caps, .name = seat_name };
-@@ -1166,6 +1246,7 @@ UI_LINUX_INTERNAL void teardown_wayland(LinuxShell *s) {
-     wayland_drop_frame(s);
+@@ -1649,6 +1729,7 @@ UI_LINUX_INTERNAL void teardown_wayland(LinuxShell *s) {
+     s->wl_vp_h = 0;
      if (s->wl_surf) { wl_surface_destroy(s->wl_surf); s->wl_surf = NULL; }
      release_wl_keyboard(s);
 +    release_wl_touch(s);

@@ -3,7 +3,7 @@
 # Blood compiles external packages without inline assembly, which pkg/ui needs on Linux, so the
 # build happens inside a Blood checkout, where ui is a local package.
 set -eu
-tag=v0.0.24
+tag=v0.0.29
 root=$(cd "$(dirname "$0")/.." && pwd)
 repo=$root/target/blood
 [ -d "$repo" ] || git clone -q --depth 1 --branch "$tag" https://github.com/anomalyco/blood "$repo"
@@ -21,5 +21,9 @@ cp -r "$root/gui" "$repo/pkg/adamite-gui"
     done
 } > "$repo/pkg/adamite-gui/icons.blood"
 cd "$repo"
-blood test adamite.gui -k "page"
+# blood test exits 2 when it refuses tests in other packages, so check its summary instead.
+summary=$(blood test adamite.gui -k "page" 2>&1 | tail -1) || true
+echo "$summary"
+case "$summary" in *" failed=0 "*) ;; *) exit 1 ;; esac
+case "$summary" in *" passed=0 "*) exit 1 ;; esac
 blood build adamite.gui.main -o "$root/adamite-gui"
