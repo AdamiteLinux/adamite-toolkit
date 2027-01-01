@@ -64,7 +64,7 @@ fn page_rows(page: u64, shifted: u64, row: u64) -> str {
     }
 }
 
-/// The letters that show others when held, each with its accents.
+/// The letters with accents, each followed by its own.
 fn held_row(lower: u32) -> str {
     let lower_a = "aáàâãäåæ"
     let c = "cç"
@@ -94,9 +94,18 @@ fn upper(c: u32) -> u32 {
 /// The letter itself and what holding it offers, or nothing.
 pub fn held(letter: u32) -> Vec<u32> {
     let lower = if letter >= 65 && letter <= 90 { letter + 32 } else { letter }
-    let all = code_points(held_row(lower))
+    let accents = code_points(held_row(lower))
     let out = Vec.new<u32>()
-    for c in all {
+    // The top row also has the number that's in the same place on the symbols. It's next to the letter, so
+    // that it's always one step away.
+    let top = code_points(page_rows(0, 0, 0))
+    for i in 0..top.len() {
+        if top[i] != lower { continue }
+        out.push(letter)
+        out.push(code_points(page_rows(1, 0, 0))[i])
+    }
+    for c in accents {
+        if c == lower && out.len() > 0 { continue }
         if lower == letter { out.push(c) } else { out.push(upper(c)) }
     }
     out
@@ -211,13 +220,16 @@ test "shift locks on a second press, and the symbols stay locked" {
     assert page(symbols).page == 0
 }
 
-test "held letters offer their accents" {
+test "held letters offer their number and accents" {
     let e = held(101)
-    assert e == [101, 233, 232, 234, 235]
+    assert e == [101, 51, 233, 232, 234, 235]
+    assert held(113) == [113, 49]
+    assert held(81) == [81, 49]
+    assert held(112) == [112, 48]
     let c = held(67)
     assert c == [67, 199]
     let s = held(83)
     assert s == [83, 7838]
-    assert held(113).len() == 0
+    assert held(102).len() == 0
     assert held(49).len() == 0
 }

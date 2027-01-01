@@ -63,6 +63,11 @@ test "a held letter offers others" {
     b.tick(1400)
     b.moved(0, x + 50.0)
     b.up(0, true)
+    assert said(mut b) == "e^3"
+    b.down(0, x, y, 1500)
+    b.tick(1900)
+    b.moved(0, x + 100.0)
+    b.up(0, true)
     assert said(mut b) == "e^é"
     // Back where it started, nothing changes. The o opens to the left.
     let (x, y) = on(16, 0)
@@ -75,7 +80,7 @@ test "a held letter offers others" {
     b.tick(3400)
     b.moved(0, x - 50.0)
     b.up(0, true)
-    assert said(mut b) == "o^ó"
+    assert said(mut b) == "o^9"
 }
 
 test "another finger ends the choice, or it would replace the wrong letter" {
