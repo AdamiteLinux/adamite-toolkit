@@ -1,0 +1,223 @@
+namespace keyboard
+
+// What the keyboard shows and where a game controller can go on it. Ported from keyboard/src/keyboard.rs.
+// Nothing here draws: the window and the controller come later.
+
+/// What a press of the keyboard sends: a character, another letter chosen by holding one, or a key.
+pub enum Press {
+    Char(u32),
+    /// Another letter instead of the one just typed, chosen by holding its key.
+    Swap(u32, u32),
+    Backspace,
+    Enter,
+}
+
+/// A button on an Xbox controller, by its name there. `Released` is none of them: one was let go.
+@derive(std.Eq, Copy)
+pub enum Button {
+    Up,
+    Left,
+    Down,
+    Right,
+    Lt,
+    Rt,
+    Lb,
+    Rb,
+    X,
+    Y,
+    A,
+    B,
+    View,
+    Menu,
+    Released,
+}
+
+@derive(std.Eq, Copy)
+pub enum Shift {
+    Off,
+    /// For one character.
+    Once,
+    Locked,
+}
+
+@derive(Copy)
+pub struct State {
+    /// 0 for the letters, 1 for the symbols.
+    pub page: u64,
+    pub shift: Shift,
+}
+
+/// Every page without and with shift, in rows of 10, 9 and 9 keys. The last two are beside the space bar.
+fn page_rows(page: u64, shifted: u64, row: u64) -> str {
+    if page == 0 {
+        if shifted == 0 {
+            if row == 0 { "qwertyuiop" } else if row == 1 { "asdfghjkl" } else { "zxcvbnm,." }
+        } else {
+            if row == 0 { "QWERTYUIOP" } else if row == 1 { "ASDFGHJKL" } else { "ZXCVBNM!?" }
+        }
+    } else {
+        if shifted == 0 {
+            if row == 0 { "1234567890" } else if row == 1 { "@#$%&-+()" } else { "*\"':;!?/_" }
+        } else {
+            if row == 0 { "~`|\\^=<>€£" } else if row == 1 { "[]{},.§°¬" } else { "«»¡¿¢¥±×÷" }
+        }
+    }
+}
+
+/// The letters that show others when held, each with its accents.
+fn held_row(lower: u32) -> str {
+    let lower_a = "aáàâãäåæ"
+    let c = "cç"
+    let e = "eéèêë"
+    let i = "iíìîï"
+    let n = "nñ"
+    let o = "oóòôõöøœ"
+    let s = "sß"
+    let u = "uúùûü"
+    let y = "yýÿ"
+    if lower == 97 { lower_a } else if lower == 99 { c } else if lower == 101 { e }
+    else if lower == 105 { i } else if lower == 110 { n } else if lower == 111 { o }
+    else if lower == 115 { s } else if lower == 117 { u } else if lower == 121 { y }
+    else { "" }
+}
+
+/// Upper case of the letters in the accent rows, as the Rust program's `to_uppercase` gives them.
+fn upper(c: u32) -> u32 {
+    if c >= 97 && c <= 122 { c - 32 }
+    else if c == 223 { 7838 }
+    else if c == 339 { 338 }
+    else if c == 255 { 376 }
+    else if c >= 224 && c <= 254 && c != 247 { c - 32 }
+    else { c }
+}
+
+/// The letter itself and what holding it offers, or nothing.
+pub fn held(letter: u32) -> Vec<u32> {
+    let lower = if letter >= 65 && letter <= 90 { letter + 32 } else { letter }
+    let all = code_points(held_row(lower))
+    let out = Vec.new<u32>()
+    for c in all {
+        if lower == letter { out.push(c) } else { out.push(upper(c)) }
+    }
+    out
+}
+
+/// Every character the keyboard can type, with the accents of each letter, and a space.
+pub fn characters() -> Vec<u32> {
+    let out = Vec.new<u32>()
+    for page in 0..2 {
+        for shifted in 0..2 {
+            for row in 0..3 {
+                for c in code_points(page_rows(page, shifted, row)) {
+                    out.push(c)
+                }
+            }
+        }
+    }
+    for first in [97u32, 99, 101, 105, 110, 111, 115, 117, 121] {
+        for c in held(first) {
+            out.push(c)
+        }
+        for c in held(upper(first)) {
+            out.push(c)
+        }
+    }
+    out.push(32)
+    out
+}
+
+/// The character at `i` on a row of the page, or a space.
+pub fn char_at(state: State, row: u64, i: u64) -> u32 {
+    let shifted = if state.shift == Shift.Off { 0 } else { 1 }
+    let keys = code_points(page_rows(state.page, shifted, row))
+    if i < keys.len() { keys[i] } else { 32 }
+}
+
+/// Drops a shift that was for one character.
+pub fn typed(state: State) -> State {
+    if state.shift == Shift.Once { State { page: state.page, shift: Shift.Off } } else { state }
+}
+
+/// Pressing it twice quickly locks it. The symbols always lock, since shift is their second page.
+pub fn shift(state: State, twice: bool) -> State {
+    let next = if state.shift == Shift.Off && state.page == 1 { Shift.Locked }
+        else if state.shift == Shift.Off { Shift.Once }
+        else if state.shift == Shift.Once && twice { Shift.Locked }
+        else { Shift.Off }
+    State { page: state.page, shift: next }
+}
+
+/// Opens the symbols, or goes back to the letters.
+pub fn page(state: State) -> State {
+    let next = if state.page == 1 { 0 } else { 1 }
+    State { page: next, shift: Shift.Off }
+}
+
+/// The next place from a key that starts at `left` and is `width` wide. Goes around at the edges.
+pub fn step(pos: (i64, i64), left: i64, width: i64, to: Button) -> (i64, i64) {
+    let row = if to == Button.Up { (pos.1 + 3) % 4 } else if to == Button.Down { (pos.1 + 1) % 4 } else { pos.1 }
+    // The second row is half a key shorter at both ends.
+    let first = if row == 1 { 1 } else { 0 }
+    let last = if row == 1 { 18 } else { 19 }
+    let x = if to == Button.Left && left == first { last }
+        else if to == Button.Left { left - 1 }
+        else if to == Button.Right && left + width > last { first }
+        else if to == Button.Right { left + width }
+        else { clamp(pos.0, first, last) }
+    (x, row)
+}
+
+fn clamp(x: i64, lo: i64, hi: i64) -> i64 {
+    if x < lo { lo } else if x > hi { hi } else { x }
+}
+
+test "the keys are the rows of the Rust program" {
+    let all = characters()
+    for c in 32u32..127 {
+        assert all.contains(c)
+    }
+}
+
+test "a controller steps across rows and around their ends" {
+    // From the g to the h, and past both ends of its row.
+    assert step((9, 1), 9, 2, Button.Right) == (11, 1)
+    assert step((1, 1), 1, 2, Button.Left) == (18, 1)
+    assert step((17, 1), 17, 2, Button.Right) == (1, 1)
+    // From the q to the p, the a and the symbols. From the p to the q and the l.
+    assert step((0, 0), 0, 2, Button.Left) == (19, 0)
+    assert step((0, 0), 0, 2, Button.Down) == (1, 1)
+    assert step((0, 0), 0, 2, Button.Up) == (0, 3)
+    assert step((19, 0), 18, 2, Button.Right) == (0, 0)
+    assert step((19, 0), 18, 2, Button.Down) == (18, 1)
+    // Down to the space bar and back up is the same letter.
+    assert step((9, 2), 9, 2, Button.Down) == (9, 3)
+    assert step((9, 3), 5, 10, Button.Up) == (9, 2)
+}
+
+test "shift locks on a second press, and the symbols stay locked" {
+    let start = State { page: 0, shift: Shift.Off }
+    let once = shift(start, false)
+    assert char_at(start, 0, 0) == 113
+    assert char_at(once, 0, 0) == 81
+    assert typed(once).shift == Shift.Off
+    assert shift(once, false).shift == Shift.Off
+    let locked = shift(once, true)
+    assert typed(locked).shift == Shift.Locked
+    assert shift(locked, false).shift == Shift.Off
+
+    let symbols = page(locked)
+    assert char_at(symbols, 0, 0) == 49
+    assert char_at(shift(symbols, false), 0, 0) == 126
+    assert page(symbols).page == 0
+}
+
+test "held letters offer their accents" {
+    let e = held(101)
+    assert e == [101, 233, 232, 234, 235]
+    let c = held(67)
+    assert c == [67, 199]
+    let s = held(83)
+    assert s == [83, 7838]
+    assert held(113).len() == 0
+    assert held(49).len() == 0
+}

@@ -1,0 +1,134 @@
+namespace keyboard
+
+// The layout of the keyboard: which key types each character, and what is held with it. Ported from
+// keyboard/src/typing.rs, which is still the program. The Wayland part comes later.
+
+/// Keys by their numbers in linux/input-event-codes.h. Some programs go by the number, not the letter.
+pub const BACKSPACE: u32 = 14
+pub const ENTER: u32 = 28
+/// Shift, and AltGr for everything that isn't on a US keyboard.
+pub const SHIFT: u32 = 1
+pub const ALT_GR: u32 = 128
+
+pub struct Row {
+    pub first: u32,
+    pub plain: str,
+    pub shifted: str,
+}
+
+pub struct Key {
+    pub code: u32,
+    pub held: u32,
+}
+
+pub struct Layout {
+    pub text: str,
+    pub keys: Map<u32, Key>,
+}
+
+fn us_rows() -> Vec<Row> {
+    let rows = Vec.new<Row>()
+    rows.push(Row { first: 41, plain: "`", shifted: "~" })
+    rows.push(Row { first: 2, plain: "1234567890-=", shifted: "!@#$%^&*()_+" })
+    rows.push(Row { first: 16, plain: "qwertyuiop[]", shifted: "QWERTYUIOP{}" })
+    rows.push(Row { first: 30, plain: "asdfghjkl;'", shifted: "ASDFGHJKL:\"" })
+    rows.push(Row { first: 43, plain: "\\", shifted: "|" })
+    rows.push(Row { first: 44, plain: "zxcvbnm,./", shifted: "ZXCVBNM<>?" })
+    rows.push(Row { first: 57, plain: " ", shifted: " " })
+    rows
+}
+
+/// "U" and four upper-case hex digits, the name XKB gives a code point.
+fn hex_name(n: u32) -> str {
+    let digits = "0123456789ABCDEF"
+    let s = "U"
+    for i in 0..4 {
+        let shift = (3 - i).to_u32() * 4
+        let d = ((n >> shift) & 15).to_u64()
+        s.push(digits[d..d + 1])
+    }
+    s
+}
+
+pub fn code_points(s: str) -> Vec<u32> {
+    let out = Vec.new<u32>()
+    for c in s.chars() {
+        let u: u32 = c
+        out.push(u)
+    }
+    out
+}
+
+/// The layout in the format of XKB, and the key for each character. The characters that aren't ASCII go
+/// on the AltGr levels, two per key, in sorted order.
+pub fn build() -> Layout {
+    let others = Vec.new<u32>()
+    for c in characters() {
+        if c >= 128 {
+            others.push(c)
+        }
+    }
+    others.sort()
+    let extra = Vec.new<u32>()
+    for u in others {
+        if extra.len() == 0 || extra[extra.len() - 1] != u {
+            extra.push(u)
+        }
+    }
+    let next: u64 = 0
+    let keys = Map.new<u32, Key>()
+    let codes = ""
+    let symbols = ""
+    for row in us_rows() {
+        let plain = code_points(row.plain)
+        let shifted = code_points(row.shifted)
+        for i in 0..plain.len() {
+            let code = row.first + i.to_u32()
+            let levels = Vec.new<(u32, u32)>()
+            levels.push((plain[i], 0))
+            levels.push((shifted[i], SHIFT))
+            for j in 0..2 {
+                if next < extra.len() {
+                    let held = if j == 0 { ALT_GR } else { ALT_GR | SHIFT }
+                    levels.push((extra[next], held))
+                    next = next + 1
+                }
+            }
+            let names = Vec.new<str>()
+            for (c, held) in levels {
+                names.push(hex_name(c))
+                if !keys.contains(c) {
+                    keys.insert(c, Key { code: code, held: held })
+                }
+            }
+            let kind = if levels.len() > 2 { "FOUR_LEVEL" } else { "TWO_LEVEL" }
+            codes.push("<K$code> = ${code + 8};\n")
+            symbols.push("key <K$code> { type = \"$kind\", [ ${std.text.join(names, ", ")} ] };\n")
+        }
+    }
+    let text = "xkb_keymap {\nxkb_keycodes { minimum = 8; maximum = 255;\n"
+    text.push(codes)
+    text.push("<BKSP> = 22; <RTRN> = 36; <LFSH> = 50; <RALT> = 108; };\n")
+    text.push("xkb_types { include \"complete\" };\nxkb_compat { include \"complete\" };\nxkb_symbols {\n")
+    text.push(symbols)
+    text.push("key <BKSP> { [ BackSpace ] };\nkey <RTRN> { [ Return ] };\nkey <LFSH> { [ Shift_L ] };\n")
+    text.push("key <RALT> { type = \"ONE_LEVEL\", [ ISO_Level3_Shift ] };\n")
+    text.push("modifier_map Shift { <LFSH> };\nmodifier_map Mod5 { <RALT> }; };\n};\n")
+    Layout { text: text, keys: keys }
+}
+
+test "the keys of a US keyboard have their numbers" {
+    let layout = build()
+    let q = layout.keys.get(113)?
+    assert q.code == 16
+    assert q.held == 0
+    let shifted = layout.keys.get(63)?
+    assert shifted.held == SHIFT
+}
+
+test "an accented character goes on the AltGr level of a key" {
+    let layout = build()
+    let e = layout.keys.get(233)?
+    assert e.held == ALT_GR
+    assert layout.text.contains("U00E9")
+}
