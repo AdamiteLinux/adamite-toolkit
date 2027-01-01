@@ -1,6 +1,9 @@
 # keyboard/blood
 
-The Blood port of the keyboard. `keyboard/src` is still the running Rust program.
+The keyboard Adamite ships, as `adamite-keyboard` in `adamite-pkgs`. `keyboard/src` is the Rust one it was ported from,
+which the greeter and installer still embed.
+
+To release it, change the version in `package.blood` and tag it `keyboard-v<version>`.
 
 - `lib.blood`: the XKB keymap text and the character-to-key map.
 - `model.blood`: the press and button types, the pages, accents, shift and controller navigation.
