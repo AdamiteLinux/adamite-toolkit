@@ -1,0 +1,10 @@
+/// The window. Built by tools/build.sh inside a Blood checkout, not from this folder.
+Package {
+    name: "keyboard-window"
+    entry: "keyboard.window.main"
+    deps: [
+        Dep { name: "keyboard", allow_ffi: true },
+        Dep { name: "ui", allow_ffi: true },
+    ]
+    ffi: Ffi { symbols: ["blood_linux_dock"] }
+}

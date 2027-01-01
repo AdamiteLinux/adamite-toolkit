@@ -1,0 +1,288 @@
+/// The touch keyboard on the desktop: at the bottom of the screen, typing into the window with the focus.
+/// Starting it again closes it, so one shortcut does both. Ported from keyboard/src/main.rs, and the look
+/// from its two style sheets.
+namespace keyboard.window
+
+/// Nothing uses ui's own messages: its buttons act when a finger lifts, and only know one finger.
+@derive(Copy, Eq) pub enum Msg { Nothing }
+
+// From tools/ui-touch.patch.
+const EV_TOUCH: u32 = 400
+extern service Dock { fn dock(window: u64, height: u32) = "blood_linux_dock" }
+
+const BACKGROUND: u32 = 0x0C100F
+const KEY: u32 = 0x2B3534
+const DARK: u32 = 0x1A2221
+const DOWN: u32 = 0x5D7370
+const TEXT: u32 = 0xDDE4E2
+const CHOICES: u32 = 0x3A4746
+// Adamite's dark turquoise.
+const ACCENT: u32 = 0x40E0D0
+const ON_ACCENT: u32 = 0x121716
+const BADGE: u32 = 0xC5CECC
+
+/// Room above the keys, where only the choices of a held key show.
+const ABOVE: f32 = 48.0
+/// How often to look for new controllers.
+const LOOK: u64 = 2000
+
+pub struct Keys {
+    board: keyboard.Board
+    /// How high the screen is.
+    screen: f32
+    /// Whether a game controller is connected.
+    pad: bool = false
+    /// Whether other windows were told to make room.
+    docked: bool = false
+}
+
+/// How high the keys are on a screen this high. They're as wide as the screen, so this keeps their shape:
+/// four rows of 48 pixels, and an edge, on a 7-inch screen.
+fn keys_height(screen: f32) -> f32 { (screen * 200.0 / 540.0).floor() }
+
+fn rgb(c: u32) -> ui.Color { ui.Color.from_rgb(c, 1.0) }
+
+fn draw(s: Keys, mut v: ui.View<Msg>) {
+    let b = s.board
+    let (cell_w, cell_h) = ((b.width - 2.0 * keyboard.EDGE) / 20.0, (b.height - 2.0 * keyboard.EDGE) / 4.0)
+    let (big, small): (f32, f32) = if s.screen < 700.0 { (23.0, 17.0) } else if s.screen < 1800.0 { (37.0, 27.0) } else { (67.0, 48.0) }
+    let back = v.style(ui.Style { bg: .Some(rgb(BACKGROUND)) })
+    v.stack("root", ui.Box.fill()) { mut v =>
+        v.col("back", ui.Box { h: .Fill, pad: ui.Insets { left: 0.0, top: ABOVE, right: 0.0, bottom: 0.0 } }) { mut v =>
+            v.rect("keys", ui.Box { h: .Fill, style: back })
+        }
+        for i in 0..b.places.len() {
+            let p = b.places[i]
+            let (w, h) = (p.width.to_f32() * cell_w - 4.0, cell_h - 4.0)
+            let x = keyboard.EDGE + p.column.to_f32() * cell_w + 2.0
+            let y = ABOVE + keyboard.EDGE + p.line.to_f32() * cell_h + 2.0
+            let down = b.fingers.any({ f => f.place == i })
+            let shifted = p.does == .Shift && b.state.shift != .Off
+            let (bg, ink) = if down { (DOWN, 0xFFFFFFu32) }
+                else if p.does == .Enter || shifted { (ACCENT, ON_ACCENT) }
+                else if p.does is .Types { .. } || p.does == .Space { (KEY, TEXT) }
+                else { (DARK, TEXT) }
+            let cursor = s.pad && b.at(b.cursor.0, b.cursor.1) == .Some(i)
+            let face = v.style(ui.Style {
+                bg: .Some(rgb(bg)), radius: 10.0
+                border_w: if cursor { 3.0 } else { 0.0 }, border: .Some(rgb(0xFFFFFF))
+            })
+            v.col_ix(i, ui.Box { h: .Fill, pad: ui.Insets { left: x, top: y, right: 0.0, bottom: 0.0 } }) { mut v =>
+                v.stack("key", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, style: face }) { mut v =>
+                    // On a 7-inch screen this key is too small for both.
+                    let crowded = p.does == .Close && s.pad && s.screen < 700.0
+                    if !crowded { key_face(mut v, b, p, w, h, rgb(ink), big, small) }
+                    if s.pad && p.button is .Some(button) { badge(mut v, button_name(button)) }
+                }
+            }
+        }
+        for f in b.fingers {
+            if f.choices is .Some(c) { choices(mut v, b, f, c, cell_h) }
+        }
+    }
+}
+
+fn key_face(mut v: ui.View<Msg>, b: keyboard.Board, p: keyboard.Place, w: f32, h: f32, ink: ui.Color, big: f32, small: f32) {
+    match p.does {
+        .Types { row, i } => {
+            let s = ""
+            std.text.push_scalar(mut s, keyboard.char_at(b.state, row, i))
+            centered(mut v, "letter", s, big, ui.FACE_REGULAR, ink)
+        }
+        .Page => centered(mut v, "letter", if b.state.page == 1 { "abc" } else { "?123" }, small, ui.FACE_REGULAR, ink)
+        .Space => ()
+        _ => icon(mut v, lines(p.does, b.state), w, h, std.num.max<f32>(1.0, std.num.min<f32>(b.height / 200.0, h / 24.0)), ink)
+    }
+}
+
+fn centered(mut v: ui.View<Msg>, key: str, text: str, size: f32, face: u8, ink: ui.Color) {
+    let style = v.style(ui.Style { font: ui.Font.aligned(size, face, .Center), color: .Some(ink), text_trim: .Cap })
+    v.col(key, ui.Box { h: .Fill, justify: .Center }) { mut v => v.text_box("text", text, .Fill, .Hug, style) }
+}
+
+/// The lines of an icon, on a grid of 24 by 24. Drawn here, because icon themes have no keys like these.
+fn lines(does: keyboard.Does, state: keyboard.State) -> Vec<Vec<(f32, f32)>> {
+    let arrow: Vec<(f32, f32)> = [(12.0, 4.0), (20.0, 12.0), (16.0, 12.0), (16.0, 18.0), (8.0, 18.0), (8.0, 12.0), (4.0, 12.0), (12.0, 4.0)]
+    match does {
+        .Shift => if state.shift == .Locked && state.page == 0 { [arrow, [(8.0, 22.0), (16.0, 22.0)]] } else { [arrow] }
+        .Backspace => [
+            [(9.0, 5.0), (21.0, 5.0), (21.0, 19.0), (9.0, 19.0), (3.0, 12.0), (9.0, 5.0)],
+            [(12.0, 9.0), (17.0, 15.0)], [(17.0, 9.0), (12.0, 15.0)],
+        ]
+        .Enter => [[(20.0, 6.0), (20.0, 13.0), (5.0, 13.0)], [(9.0, 9.0), (5.0, 13.0), (9.0, 17.0)]]
+        .Close => [[(6.0, 9.0), (12.0, 15.0), (18.0, 9.0)]]
+        _ => []
+    }
+}
+
+fn icon(mut v: ui.View<Msg>, lines: Vec<Vec<(f32, f32)>>, w: f32, h: f32, size: f32, ink: ui.Color) {
+    let style = ui.canvas.StrokeStyle { width: 2.0 * size, ink, caps: ui.CAP_ROUND }
+    v.canvas_static("icon", ui.Size { w, h }) { mut c =>
+        for line in lines {
+            for i in 1..line.len() {
+                let (a, b) = (line[i - 1], line[i])
+                let from = ui.canvas.Pt.new(w / 2.0 + (a.0 - 12.0) * size, h / 2.0 + (a.1 - 12.0) * size)
+                c.line(from, ui.canvas.Pt.new(w / 2.0 + (b.0 - 12.0) * size, h / 2.0 + (b.1 - 12.0) * size), style)
+            }
+        }
+    }
+}
+
+/// The button of a game controller that presses a key, in its corner.
+fn badge(mut v: ui.View<Msg>, name: str) {
+    let pill = v.style(ui.Style { bg: .Some(rgb(BADGE)), radius: 9.0, pad: ui.Insets.xy(5.0, 2.0) })
+    let text = v.style(ui.Style { font: ui.Font.aligned(12.0, ui.FACE_BOLD, .Center), color: .Some(rgb(ON_ACCENT)) })
+    v.row("badge", ui.Box { justify: .End, pad: ui.Insets.all(4.0) }) { mut v =>
+        v.row("pill", ui.Box { w: .Hug, min_w: 18.0, justify: .Center, style: pill }) { mut v => v.text("name", name, text) }
+    }
+}
+
+fn button_name(button: keyboard.Button) -> str {
+    match button { .Lt => "LT", .Rt => "RT", .Lb => "LB", .X => "X", .Y => "Y", .B => "B", _ => "" }
+}
+
+/// Right above the key, with the letter that's already typed above the finger.
+fn choices(mut v: ui.View<Msg>, b: keyboard.Board, f: keyboard.Finger, c: keyboard.Choices, cell_h: f32) {
+    let wide = c.chars.len().to_f32() * keyboard.CHOICE
+    let left = f.x - keyboard.CHOICE / 2.0 - c.start.to_f32() * keyboard.CHOICE
+    let x = std.num.max<f32>(0.0, std.num.min<f32>(left, b.width - wide))
+    let y = ABOVE + keyboard.EDGE + b.places[f.place].line.to_f32() * cell_h - 46.0
+    let bubble = v.style(ui.Style { bg: .Some(rgb(CHOICES)), radius: 10.0, pad: ui.Insets.xy(0.0, 2.0) })
+    let on = v.style(ui.Style { bg: .Some(rgb(ACCENT)), radius: 10.0 })
+    v.col("choices", ui.Box { h: .Fill, pad: ui.Insets { left: x, top: y, right: 0.0, bottom: 0.0 } }) { mut v =>
+        v.row("row", ui.Box { w: .Hug, h: .Fixed { pt: 46.0 }, style: bubble }) { mut v =>
+            for i in 0..c.chars.len() {
+                let s = ""
+                std.text.push_scalar(mut s, c.chars[i])
+                let chosen = i == c.now
+                v.stack_ix(i, ui.Box { w: .Fixed { pt: keyboard.CHOICE }, h: .Fill, style: if chosen { on } else { ui.StyleId.none() } }) { mut v =>
+                    centered(mut v, "letter", s, 23.0, ui.FACE_REGULAR, rgb(if chosen { ON_ACCENT } else { TEXT }))
+                }
+            }
+        }
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    provide { ui.WindowHost, ui.WaylandHost, Dock, keyboard.Native } {
+        if !keyboard.is_alone() { return 0 }
+        try { run()? } catch {
+            keyboard.CantType { why } => {
+                std.sys.Stdio.eprintln("this desktop doesn't let it type: $why")
+                1
+            }
+        }
+    }
+}
+
+fn run() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio, ui.WindowHost, ui.WaylandHost, Dock, keyboard.Native } fails { keyboard.CantType } {
+    let typist = keyboard.Typist.open()?
+    let s = Keys { board: keyboard.Board.new(960.0, 200.0), screen: 540.0 }
+    // The focus stays where the text goes, and it's also above fullscreen windows and launchers.
+    let window = ui.Window.open_layer(960.0, 200.0 + ABOVE, "adamite-keyboard", .Dark, .FloatingPanel { focus: .NoKey }, ui.WaylandOptions {
+        layer: .Some(.Overlay), bottom: .Some(0), left: .Some(0), right: .Some(0), keyboard: .None
+    })
+    if !window.uses_layer_shell() {
+        std.sys.Stdio.eprintln("this desktop has no place for it: it needs layer-shell, as in niri, Hyprland, Sway and labwc")
+        window.close()
+        typist.close()
+        return 1
+    }
+    let scene = ui.Scene.new<Msg>(960.0, 200.0 + ABOVE)
+    let pads = keyboard.Pads.new()
+    let watches: Vec<ui.FdWake> = []
+    let look: u64 = 0
+    let events: [ui.engine.HostEvent; 32] = [ui.engine.HostEvent { kind: 0, mods: 0, a: 0, b: 0, t_ns: 0 }; 32]
+    let code: u8 = 0
+    while !s.board.closed {
+        let now = std.sys.Clock.now() / 1000000
+        if now >= look {
+            look = now + LOOK
+            let before = pads.files()
+            // Or the same stick would also move through the windows behind it.
+            // shortcut: another session on the same PC gets no controller while this is open, until sessions
+            // can be switched without logging out.
+            pads.look(true)
+            if pads.files() != before { watch(window, pads, mut watches) }
+        }
+        if fit(mut window, mut s, scene.vp().w) { scene.invalidate() }
+        let kind = scene.step_host_with(s, mut window, { s, mut v => draw(s, mut v) })
+        // Only when there's something new, or the window would draw all the time.
+        let active = scene.wants_frame_now()
+        if !(kind is ui.engine.FrameKind.Idle) || window.has_pending_submit() || window.needs_active_disarm(active) {
+            let _ = window.present(mut scene, kind, active)
+        }
+
+        let until = if s.board.due() is .Some(t) && t < look { t } else { look }
+        let now = std.sys.Clock.now() / 1000000
+        // While something moves, ui wakes this up itself.
+        let n = window.poll_window(if until > now { until - now } else { 0 }, mut events, mut scene, ui.OutlineText {})
+        let now = std.sys.Clock.now() / 1000000
+        let changed = s.board.due() is .Some(t) && now >= t
+        for i in 0..n {
+            let e = events[i]
+            let (x, y) = (e.a.to_f32() / 16.0, e.b.to_f32() / 16.0 - ABOVE)
+            // Bits 8 and up are the finger, or the button of the mouse, whose left one is 0.
+            match e.kind {
+                ui.engine.EV_QUIT | ui.EV_HIDDEN => s.board.closed = true
+                EV_TOUCH => {
+                    changed = true
+                    let finger = (e.mods >> 8).to_i64()
+                    match e.mods & 0xFF {
+                        0 => s.board.down(finger, x, y, now)
+                        1 => s.board.moved(finger, x)
+                        2 => s.board.up(finger, true)
+                        _ => s.board.cancel()
+                    }
+                }
+                ui.engine.EV_DOWN => if e.mods >> 8 == 0 { s.board.down(keyboard.MOUSE, x, y, now); changed = true }
+                ui.engine.EV_UP => if e.mods >> 8 == 0 { s.board.up(keyboard.MOUSE, true); changed = true }
+                ui.engine.EV_MOVE => if s.board.fingers.len() > 0 { s.board.moved(keyboard.MOUSE, x); changed = true }
+                _ => if !window.route_event_with(e, mut scene, mut s, { s, mut v => draw(s, mut v) }, { mut _s, move _m, move cmds => cmds }) { s.board.closed = true }
+            }
+        }
+        let before = pads.files()
+        for (button, _) in pads.read() { s.board.button(button, now); changed = true }
+        if pads.files() != before { watch(window, pads, mut watches) } else { for w in watches { let _ = w.rearm() } }
+        if s.pad != pads.any() { s.pad = !s.pad; changed = true }
+        s.board.tick(now)
+        for press in s.board.out {
+            if !typist.press(press) {
+                std.sys.Stdio.eprintln("can't type: the desktop is gone")
+                s.board.closed = true
+                code = 1
+                break
+            }
+        }
+        s.board.out = []
+        if changed { scene.invalidate() }
+    }
+    for w in move watches { w.close() }
+    pads.close()
+    window.close()
+    typist.close()
+    code
+}
+
+/// Waits for these controllers instead of the ones before.
+fn watch(window: ui.Window, pads: keyboard.Pads, mut watches: Vec<ui.FdWake>) needs { ui.WindowHost, keyboard.Native } {
+    for w in move std.mem.take(mut watches) { w.close() }
+    for file in pads.files() {
+        if window.watch_fd(file) is .Some(w) { watches.push(move w) }
+    }
+}
+
+/// Keeps the shape of the keys on the screen it's on, which is only known once it's there. Whether it changed.
+fn fit(mut window: ui.Window, mut s: Keys, width: f32) -> bool needs { ui.WindowHost, Dock } {
+    let .Some(display) = window.window_display() else { return false }
+    let screen = std.simd.f32x4.to_array(display.frame)[3]
+    if screen <= 0.0 || (s.screen == screen && s.board.width == width && s.docked) { return false }
+    let height = keys_height(screen)
+    window.set_logical_size(width.to_u32(), (height + ABOVE).to_u32())
+    Dock.dock(window.host_handle(), height.to_u32())
+    s.screen = screen
+    s.board.width = width
+    s.board.height = height
+    s.docked = true
+    true
+}

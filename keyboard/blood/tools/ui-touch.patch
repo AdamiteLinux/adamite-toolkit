@@ -1,82 +1,56 @@
 diff --git a/pkg/ui/linux/shell_linux.h b/pkg/ui/linux/shell_linux.h
-index a200655..1fb54f7 100644
+index a200655..fb18d4c 100644
 --- a/pkg/ui/linux/shell_linux.h
 +++ b/pkg/ui/linux/shell_linux.h
-@@ -151,6 +151,11 @@ typedef struct LinuxShell {
+@@ -74,6 +74,7 @@
+ #define EV_BLUR   12u
+ #define EV_FOCUS  13u
+ #define EV_MODS   14u
++#define EV_TOUCH  400u
+ 
+ // HostEvent.mods, as the Mac host sends them.
+ #define MOD_PRIMARY 1u
+@@ -151,6 +152,7 @@ typedef struct LinuxShell {
      uint32_t              wl_seat_ver;
      struct wl_keyboard   *wl_kbd;
      struct wl_pointer    *wl_ptr;
 +    struct wl_touch      *wl_touch;
-+    int32_t               touch_id;     // the one finger followed, while touch_down
-+    bool                  touch_down;
-+    bool                  touch_scrolls; // the finger moved too far for a tap
-+    double                touch_y0;
      struct wp_cursor_shape_manager_v1 *cur_mgr;
      struct wp_cursor_shape_device_v1 *cur_dev;
      uint32_t              cur_kind;
 diff --git a/pkg/ui/linux/wayland_linux.c b/pkg/ui/linux/wayland_linux.c
-index 64debaa..982b1db 100644
+index 64debaa..7466980 100644
 --- a/pkg/ui/linux/wayland_linux.c
 +++ b/pkg/ui/linux/wayland_linux.c
-@@ -943,6 +943,78 @@ static void release_wl_pointer(LinuxShell *s) {
+@@ -943,6 +943,47 @@ static void release_wl_pointer(LinuxShell *s) {
      s->wl_ptr = NULL;
  }
  
-+// One finger acts as the mouse: a tap clicks, and a drag scrolls what is under it.
-+#define TOUCH_SLOP_PT 10.0
-+static void touch_point(LinuxShell *s, wl_fixed_t x, wl_fixed_t y) {
++// Every finger, as it is: `mods` has the phase (0 down, 1 moved, 2 up, 3 all of them cancelled) and then the
++// finger's number from bit 8 on. Nothing acts as the mouse.
++static void push_touch(LinuxShell *s, uint32_t phase, int32_t id, wl_fixed_t x, wl_fixed_t y) {
 +    double us = (double)ui_scale_of(s);
-+    s->ptr_x = wl_fixed_to_double(x) / us;
-+    s->ptr_y = wl_fixed_to_double(y) / us;
-+}
-+// Lets go outside the window, so that what was pressed is not clicked.
-+static void touch_unpress(LinuxShell *s) {
-+    push_point(s, EV_MOVE, xkb_mods(s->xkb_st), -1.0, -1.0);
-+    push_point(s, EV_UP, xkb_mods(s->xkb_st) | (UI_BUTTON_LEFT << UI_BUTTON_SHIFT), -1.0, -1.0);
++    ui_linux_push(s, (HostEvent){
++        .kind = EV_TOUCH, .mods = phase | ((uint32_t)id & 0xFFFFu) << 8,
++        .a = clamp_fp16(wl_fixed_to_double(x) / us), .b = clamp_fp16(wl_fixed_to_double(y) / us), .t_ns = mono_ns(),
++    });
 +}
 +static void touch_down(void *d, struct wl_touch *w, uint32_t ser, uint32_t t, struct wl_surface *sf, int32_t id, wl_fixed_t x, wl_fixed_t y) {
-+    (void)w; (void)t;
++    (void)w; (void)ser; (void)t;
 +    LinuxShell *s = d;
-+    if (s->touch_down || !sf || sf != s->wl_surf || !ui_shell_core_is_visible(&s->core)) return;
-+    wl_clip_set_serial(s, ser);
-+    s->touch_down = true;
-+    s->touch_scrolls = false;
-+    s->touch_id = id;
-+    touch_point(s, x, y);
-+    s->touch_y0 = s->ptr_y;
-+    push_point(s, EV_MOVE, xkb_mods(s->xkb_st), s->ptr_x, s->ptr_y);
-+    push_point(s, EV_DOWN, xkb_mods(s->xkb_st) | (UI_BUTTON_LEFT << UI_BUTTON_SHIFT), s->ptr_x, s->ptr_y);
++    if (sf && sf == s->wl_surf) push_touch(s, 0, id, x, y);
 +}
 +static void touch_motion(void *d, struct wl_touch *w, uint32_t t, int32_t id, wl_fixed_t x, wl_fixed_t y) {
 +    (void)w; (void)t;
-+    LinuxShell *s = d;
-+    if (!s->touch_down || id != s->touch_id) return;
-+    double last = s->ptr_y;
-+    touch_point(s, x, y);
-+    if (!s->touch_scrolls) {
-+        if (fabs(s->ptr_y - s->touch_y0) < TOUCH_SLOP_PT) return;
-+        s->touch_scrolls = true;
-+        last = s->touch_y0;
-+        touch_unpress(s);
-+        push_point(s, EV_MOVE, xkb_mods(s->xkb_st), s->ptr_x, s->touch_y0);
-+    }
-+    ui_linux_push(s, (HostEvent){ .kind = EV_SCROLL, .mods = xkb_mods(s->xkb_st), .b = clamp_fp16(s->ptr_y - last), .t_ns = mono_ns() });
++    push_touch(d, 1, id, x, y);
 +}
 +static void touch_up(void *d, struct wl_touch *w, uint32_t ser, uint32_t t, int32_t id) {
 +    (void)w; (void)ser; (void)t;
-+    LinuxShell *s = d;
-+    if (!s->touch_down || id != s->touch_id) return;
-+    s->touch_down = false;
-+    if (!s->touch_scrolls) push_point(s, EV_UP, xkb_mods(s->xkb_st) | (UI_BUTTON_LEFT << UI_BUTTON_SHIFT), s->ptr_x, s->ptr_y);
-+    // Nothing stays under a finger that has left.
-+    push_point(s, EV_MOVE, xkb_mods(s->xkb_st), -1.0, -1.0);
++    push_touch(d, 2, id, 0, 0);
 +}
 +static void touch_cancel(void *d, struct wl_touch *w) {
 +    (void)w;
-+    LinuxShell *s = d;
-+    if (!s->touch_down) return;
-+    s->touch_down = false;
-+    if (!s->touch_scrolls) touch_unpress(s);
++    push_touch(d, 3, 0, 0, 0);
 +}
 +static void touch_frame(void *d, struct wl_touch *w) { (void)d; (void)w; }
 +static void touch_shape(void *d, struct wl_touch *w, int32_t id, wl_fixed_t a, wl_fixed_t b) { (void)d; (void)w; (void)id; (void)a; (void)b; }
@@ -85,10 +59,9 @@ index 64debaa..982b1db 100644
 +    .down = touch_down, .up = touch_up, .motion = touch_motion, .frame = touch_frame, .cancel = touch_cancel,
 +    .shape = touch_shape, .orientation = touch_orientation,
 +};
-+
 +static void release_wl_touch(LinuxShell *s) {
 +    if (!s->wl_touch) return;
-+    touch_cancel(s, s->wl_touch);
++    push_touch(s, 3, 0, 0, 0);
 +    if (s->wl_seat_ver >= 3u) wl_touch_release(s->wl_touch);
 +    else wl_touch_destroy(s->wl_touch);
 +    s->wl_touch = NULL;
@@ -97,7 +70,7 @@ index 64debaa..982b1db 100644
  static void seat_caps(void *d, struct wl_seat *seat, uint32_t caps) {
      LinuxShell *s = d;
      if (!s->no_key && (caps & WL_SEAT_CAPABILITY_KEYBOARD)) {
-@@ -961,6 +1033,14 @@ static void seat_caps(void *d, struct wl_seat *seat, uint32_t caps) {
+@@ -961,6 +1002,14 @@ static void seat_caps(void *d, struct wl_seat *seat, uint32_t caps) {
      } else if (s->wl_ptr) {
          release_wl_pointer(s);
      }
@@ -112,7 +85,37 @@ index 64debaa..982b1db 100644
  }
  static void seat_name(void *d, struct wl_seat *seat, const char *name) { (void)d; (void)seat; (void)name; }
  static const struct wl_seat_listener seat_l = { .capabilities = seat_caps, .name = seat_name };
-@@ -1649,6 +1729,7 @@ UI_LINUX_INTERNAL void teardown_wayland(LinuxShell *s) {
+@@ -1480,6 +1529,29 @@ static void apply_empty_input_region(LinuxShell *s) {
+     }
+ }
+ 
++#ifdef UI_LINUX_SHELL_UNITY
++// Other windows make room for the lowest `height` points of a layer window, and what is above that lets
++// fingers and the mouse through. It takes effect with the next frame, for the size that the next event says.
++void blood_linux_dock(uint64_t handle, uint32_t height) {
++    BORROW_SHELL(s, handle);
++    if (!s || s->dead || s->kind != UI_SURFACE_WAYLAND || !s->wl_comp || !s->wl_surf) return;
++    WaylandRegistry *reg = wayland_registry(s);
++    if (!reg || !reg->surface) return;
++    float scale = ui_scale_of(s);
++    reg->request.zone = (int32_t)lroundf((float)height * scale);
++    // A new size from blood_ui_set_logical_size doesn't reach the compositor by itself.
++    layer_size(s, reg, false);
++    zwlr_layer_surface_v1_set_exclusive_zone(reg->surface, reg->request.zone);
++    struct wl_region *keys = wl_compositor_create_region(s->wl_comp);
++    if (!keys) return;
++    int32_t all = (int32_t)lroundf((float)s->h_pt * scale);
++    wl_region_add(keys, 0, all - reg->request.zone, INT32_MAX, reg->request.zone);
++    wl_surface_set_input_region(s->wl_surf, keys);
++    wl_region_destroy(keys);
++    ui_linux_push(s, (HostEvent){ .kind = EV_RESIZE, .a = (int32_t)(s->w_pt * 16u), .b = (int32_t)(s->h_pt * 16u), .t_ns = mono_ns() });
++}
++#endif
++
+ static void reg_global(void *d, struct wl_registry *reg, uint32_t name, const char *iface, uint32_t ver) {
+     WaylandRegistry *state = d;
+     LinuxShell *s = state->shell;
+@@ -1649,6 +1721,7 @@ UI_LINUX_INTERNAL void teardown_wayland(LinuxShell *s) {
      s->wl_vp_h = 0;
      if (s->wl_surf) { wl_surface_destroy(s->wl_surf); s->wl_surf = NULL; }
      release_wl_keyboard(s);

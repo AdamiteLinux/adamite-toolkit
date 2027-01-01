@@ -1,0 +1,262 @@
+namespace keyboard
+
+// Where the keys are, and what fingers, the mouse and a game controller do to them. Nothing here draws or
+// types: it collects what was pressed in `out`. Times are in milliseconds, from any start. Ported from
+// keyboard/src/keyboard.rs.
+
+/// The edge around the keys.
+pub const EDGE: f32 = 4.0
+/// The width of one choice above a held key.
+pub const CHOICE: f32 = 48.0
+/// The finger number of the mouse. Real ones aren't negative.
+pub const MOUSE: i64 = -1
+
+const START: (i64, i64) = (9, 1)
+const HOLD: u64 = 400
+const DOUBLE: u64 = 400
+const REPEAT: u64 = 60
+const REPEAT_MOVE: u64 = 110
+
+@derive(std.Eq, Copy)
+pub enum Does {
+    /// The character at a place in a row of the page.
+    Types { row: u64, i: u64 },
+    Space,
+    Backspace,
+    Enter,
+    Shift,
+    Page,
+    Close,
+}
+
+/// A key, on a grid of 20 columns and 4 rows. Two columns for each letter, so that a row can start half a
+/// key later.
+@derive(Copy)
+pub struct Place {
+    pub column: i64,
+    pub line: i64,
+    pub width: i64,
+    pub does: Does,
+    /// The button of a game controller that presses it from anywhere.
+    pub button: Option<Button>,
+}
+
+pub fn places() -> Vec<Place> {
+    let out: Vec<Place> = []
+    for i in 0..10u64 { out.push(Place { column: i.to_i64() * 2, line: 0, width: 2, does: .Types { row: 0, i }, button: .None }) }
+    for i in 0..9u64 { out.push(Place { column: i.to_i64() * 2 + 1, line: 1, width: 2, does: .Types { row: 1, i }, button: .None }) }
+    out.push(Place { column: 19, line: 1, width: 1, does: .Close, button: .Some(.B) })
+    out.push(Place { column: 0, line: 2, width: 3, does: .Shift, button: .Some(.Lt) })
+    for i in 0..7u64 { out.push(Place { column: i.to_i64() * 2 + 3, line: 2, width: 2, does: .Types { row: 2, i }, button: .None }) }
+    out.push(Place { column: 17, line: 2, width: 3, does: .Backspace, button: .Some(.X) })
+    out.push(Place { column: 0, line: 3, width: 3, does: .Page, button: .Some(.Lb) })
+    out.push(Place { column: 3, line: 3, width: 2, does: .Types { row: 2, i: 7 }, button: .None })
+    out.push(Place { column: 5, line: 3, width: 10, does: .Space, button: .Some(.Y) })
+    out.push(Place { column: 15, line: 3, width: 2, does: .Types { row: 2, i: 8 }, button: .None })
+    out.push(Place { column: 17, line: 3, width: 3, does: .Enter, button: .Some(.Rt) })
+    out
+}
+
+/// What's shown above a held key. Sliding sideways moves through it.
+pub struct Choices {
+    pub chars: Vec<u32>,
+    /// The letter that's already typed, right above the finger.
+    pub start: u64,
+    pub now: u64,
+}
+
+pub struct Finger {
+    pub id: i64,
+    /// Which of `places` it landed on.
+    pub place: u64,
+    /// Where it landed sideways.
+    pub x: f32,
+    pub choices: Option<Choices>,
+    // What it typed, for its choices.
+    priv typed: u32,
+    // When holding it does something next, if it still can.
+    priv due: Option<u64>,
+}
+
+/// A button of a controller that repeats while it's held.
+@derive(Copy)
+struct Held {
+    button: Button,
+    due: u64,
+}
+
+pub struct Board {
+    pub places: Vec<Place>,
+    pub width: f32,
+    pub height: f32,
+    pub state: State = State { page: 0, shift: Shift.Off },
+    pub fingers: Vec<Finger> = [],
+    /// What was pressed and not typed yet.
+    pub out: Vec<Press> = [],
+    /// The key that closes the keyboard was pressed.
+    pub closed: bool = false,
+    /// Where a game controller is: a column and a row. `START` is the g.
+    pub cursor: (i64, i64),
+    priv held: Option<Held> = .None,
+    priv shifted: Option<u64> = .None,
+}
+
+pub fn Board.new(width: f32, height: f32) -> Board { Board { places: places(), width, height, cursor: START } }
+
+/// Which key is at a column and a row.
+pub fn Board.at(board: Board, column: i64, line: i64) -> Option<u64> {
+    for i in 0..board.places.len() {
+        let p = board.places[i]
+        if p.line == line && column >= p.column && column < p.column + p.width { return .Some(i) }
+    }
+    .None
+}
+
+/// A key acts when the finger lands, not when it lifts, so fast typing with two thumbs keeps its order and
+/// a finger that slides a bit still types.
+pub fn Board.down(mut board: Board, id: i64, x: f32, y: f32, now: u64) {
+    board.up(id, false)
+    // The whole cell counts, and so does the edge.
+    let column = ((x - EDGE) / (board.width - 2.0 * EDGE) * 20.0).floor().to_i64()
+    let line = ((y - EDGE) / (board.height - 2.0 * EDGE) * 4.0).floor().to_i64()
+    let .Some(place) = board.at(clamp(column, 0, 19), clamp(line, 0, 3)) else { return }
+    // Choosing another letter replaces the last one typed, which now comes from this finger.
+    for i in 0..board.fingers.len() {
+        if board.places[board.fingers[i].place].does is .Types { .. } {
+            board.fingers[i].choices = .None
+            board.fingers[i].due = .None
+        }
+    }
+    let does = board.places[place].does
+    let typed = if does is .Types { row, i } { char_at(board.state, row, i) } else { 0 }
+    let holds = held(typed).len() > 0 || does == Does.Backspace
+    board.act(does, now, false)
+    board.fingers.push(Finger { id, place, x, typed, choices: .None, due: if holds { .Some(now + HOLD) } else { .None } })
+}
+
+pub fn Board.moved(mut board: Board, id: i64, x: f32) {
+    for i in 0..board.fingers.len() {
+        if board.fingers[i].id != id { continue }
+        let from = board.fingers[i].x
+        if board.fingers[i].choices is .Some(c) {
+            let to = c.start.to_i64() + ((x - from) / CHOICE).round().to_i64()
+            let now = clamp(to, 0, c.chars.len().to_i64() - 1).to_u64()
+            board.fingers[i].choices = .Some(Choices { chars: c.chars.clone(), start: c.start, now })
+        }
+    }
+}
+
+/// A finger lifted. Without `choose` it was taken away instead, and nothing it held counts.
+pub fn Board.up(mut board: Board, id: i64, choose: bool) {
+    let left: Vec<Finger> = []
+    for f in move std.mem.take(mut board.fingers) {
+        if f.id != id { left.push(move f); continue }
+        if f.choices is .Some(c) {
+            if choose && c.now != c.start { board.out.push(.Swap(f.typed, c.chars[c.now])) }
+        }
+    }
+    board.fingers = move left
+}
+
+/// The compositor took all the fingers, for a gesture of its own.
+pub fn Board.cancel(mut board: Board) {
+    let mouse: Vec<Finger> = []
+    for f in move std.mem.take(mut board.fingers) { if f.id == MOUSE { mouse.push(move f) } }
+    board.fingers = move mouse
+}
+
+/// When `tick` has something to do next.
+pub fn Board.due(board: Board) -> Option<u64> {
+    let next: Option<u64> = if board.held is .Some(h) { .Some(h.due) } else { .None }
+    for f in board.fingers {
+        if f.due is .Some(t) { next = .Some(if next is .Some(n) && n < t { n } else { t }) }
+    }
+    next
+}
+
+/// Does what's due for what is held.
+pub fn Board.tick(mut board: Board, now: u64) {
+    for i in 0..board.fingers.len() {
+        let .Some(due) = board.fingers[i].due else { continue }
+        if now < due { continue }
+        let place = board.places[board.fingers[i].place]
+        if place.does == Does.Backspace {
+            board.out.push(.Backspace)
+            board.fingers[i].due = .Some(now + REPEAT)
+            continue
+        }
+        board.fingers[i].due = .None
+        let chars = held(board.fingers[i].typed)
+        // Near the right edge there's only room on the left.
+        let rightwards = opens_right(place)
+        if !rightwards { chars.reverse() }
+        let start = if rightwards { 0 } else { chars.len() - 1 }
+        board.fingers[i].choices = .Some(Choices { chars, start, now: start })
+    }
+    if board.held is .Some(h) {
+        if now >= h.due {
+            if h.button == Button.X { board.act(.Backspace, now, true) } else { board.step(h.button) }
+            board.held = .Some(Held { button: h.button, due: now + repeat(h.button) })
+        }
+    }
+}
+
+/// Whether the choices of a key go to the right of it.
+pub fn opens_right(place: Place) -> bool { place.does is .Types { i, .. } && i < 5 }
+
+/// A button of a game controller. Any other one, or letting go, ends what was held.
+pub fn Board.button(mut board: Board, button: Button, now: u64) {
+    board.held = .None
+    match button {
+        .Up | .Left | .Down | .Right => {
+            board.step(button)
+            board.held = .Some(Held { button, due: now + HOLD })
+        }
+        .X => {
+            board.act(.Backspace, now, true)
+            board.held = .Some(Held { button, due: now + HOLD })
+        }
+        .A => if board.at(board.cursor.0, board.cursor.1) is .Some(i) { board.act(board.places[i].does, now, true) }
+        .Y => board.act(.Space, now, true),
+        .Lt => board.act(.Shift, now, true),
+        .Lb => board.act(.Page, now, true),
+        .Rt => board.act(.Enter, now, true),
+        .B => board.act(.Close, now, true),
+        _ => (),
+    }
+}
+
+priv fn repeat(button: Button) -> u64 { if button == Button.X { REPEAT } else { REPEAT_MOVE } }
+
+priv fn Board.step(mut board: Board, to: Button) {
+    if board.at(board.cursor.0, board.cursor.1) is .Some(i) {
+        board.cursor = step(board.cursor, board.places[i].column, board.places[i].width, to)
+    }
+}
+
+/// With a controller, shift always counts as the second press, so it locks on the next one.
+priv fn Board.act(mut board: Board, does: Does, now: u64, controller: bool) {
+    let last = board.shifted
+    board.shifted = .None
+    match does {
+        .Types { row, i } => {
+            board.out.push(.Char(char_at(board.state, row, i)))
+            board.state = typed(board.state)
+        }
+        .Space => board.out.push(.Char(32)),
+        .Backspace => board.out.push(.Backspace),
+        .Enter => {
+            board.out.push(.Enter)
+            board.state = State { page: 0, shift: Shift.Off }
+            // Or it would stay on the last letter of a password.
+            board.cursor = START
+        }
+        .Shift => {
+            let twice = controller || (last is .Some(t) && now - t <= DOUBLE)
+            board.state = shift(board.state, twice)
+            board.shifted = .Some(now)
+        }
+        .Page => board.state = page(board.state),
+        .Close => board.closed = true,
+    }
+}

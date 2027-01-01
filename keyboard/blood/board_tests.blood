@@ -1,0 +1,157 @@
+namespace keyboard
+
+// A screen of 960 by 540: the keys are 200 high, a column is 47.6 wide and a row 48.
+fn board() -> Board { Board.new(960.0, 200.0) }
+
+/// The middle of the key at a column and a row.
+fn on(column: i64, line: i64) -> (f32, f32) {
+    (4.0 + (column.to_f32() + 0.9) * 47.6, 4.0 + (line.to_f32() + 0.5) * 48.0)
+}
+
+fn tap(mut b: Board, id: i64, column: i64, line: i64, now: u64) {
+    let (x, y) = on(column, line)
+    b.down(id, x, y, now)
+}
+
+/// What was pressed, with letters as they are, < for backspace, ~ for enter and ^ before another letter.
+fn said(mut b: Board) -> str {
+    let s = ""
+    for p in b.out {
+        match p {
+            .Char(c) => std.text.push_scalar(mut s, c),
+            .Swap(_, c) => { s.push("^"); std.text.push_scalar(mut s, c) }
+            .Backspace => s.push("<"),
+            .Enter => s.push("~"),
+        }
+    }
+    b.out = []
+    s
+}
+
+test "every place on the grid but one is a key, and only one" {
+    let b = board()
+    for line in 0i64..4 {
+        for column in 0i64..20 {
+            let n: u64 = 0
+            for p in b.places {
+                if p.line == line && column >= p.column && column < p.column + p.width { n = n + 1 }
+            }
+            assert n == if line == 1 && column == 0 { 0u64 } else { 1u64 }
+        }
+    }
+}
+
+test "two thumbs at once keep their order" {
+    let b = board()
+    tap(mut b, 0, 0, 0, 0)
+    tap(mut b, 1, 18, 0, 50)
+    b.up(0, true)
+    tap(mut b, 0, 2, 0, 90)
+    b.up(1, true)
+    b.up(0, true)
+    assert said(mut b) == "qpw"
+    assert b.fingers.len() == 0
+}
+
+test "a held letter offers others" {
+    let b = board()
+    let (x, y) = on(4, 0)
+    b.down(0, x, y, 1000)
+    assert b.due() == .Some(1400u64)
+    b.tick(1399)
+    assert b.fingers[0].choices is .None
+    b.tick(1400)
+    b.moved(0, x + 50.0)
+    b.up(0, true)
+    assert said(mut b) == "e^é"
+    // Back where it started, nothing changes. The o opens to the left.
+    let (x, y) = on(16, 0)
+    b.down(0, x, y, 2000)
+    b.tick(2400)
+    b.moved(0, x + 500.0)
+    b.up(0, true)
+    assert said(mut b) == "o"
+    b.down(0, x, y, 3000)
+    b.tick(3400)
+    b.moved(0, x - 50.0)
+    b.up(0, true)
+    assert said(mut b) == "o^ó"
+}
+
+test "another finger ends the choice, or it would replace the wrong letter" {
+    let b = board()
+    let (x, y) = on(4, 0)
+    b.down(0, x, y, 0)
+    b.tick(400)
+    b.moved(0, x + 50.0)
+    tap(mut b, 1, 18, 0, 500)
+    b.up(0, true)
+    b.up(1, true)
+    assert said(mut b) == "ep"
+}
+
+test "a gesture of the desktop chooses nothing" {
+    let b = board()
+    let (x, y) = on(4, 0)
+    b.down(0, x, y, 0)
+    b.tick(400)
+    b.moved(0, x + 50.0)
+    b.cancel()
+    assert said(mut b) == "e"
+    assert b.due() is .None
+}
+
+test "backspace repeats until it's let go" {
+    let b = board()
+    tap(mut b, 0, 18, 2, 0)
+    b.tick(399)
+    assert said(mut b) == "<"
+    b.tick(400)
+    b.tick(430)
+    b.tick(460)
+    b.up(0, true)
+    b.tick(900)
+    assert said(mut b) == "<<"
+}
+
+test "shift is for one letter, and two quick taps lock it" {
+    let b = board()
+    tap(mut b, 0, 1, 2, 0)
+    tap(mut b, 0, 0, 0, 100)
+    tap(mut b, 0, 0, 0, 200)
+    assert said(mut b) == "Qq"
+    tap(mut b, 0, 1, 2, 1000)
+    tap(mut b, 0, 1, 2, 1200)
+    tap(mut b, 0, 0, 0, 1300)
+    tap(mut b, 0, 0, 0, 1400)
+    assert said(mut b) == "QQ"
+    tap(mut b, 0, 1, 2, 2000)
+    // Slowly, the second one turns it off.
+    tap(mut b, 0, 1, 2, 3000)
+    tap(mut b, 0, 1, 2, 4000)
+    tap(mut b, 0, 0, 0, 4100)
+    assert said(mut b) == "q"
+}
+
+test "a controller types, and goes on while held" {
+    let b = board()
+    b.button(.A, 0)
+    b.button(.Right, 100)
+    b.tick(500)
+    b.tick(610)
+    b.button(.Released, 620)
+    b.tick(2000)
+    b.button(.A, 2100)
+    assert said(mut b) == "gk"
+    b.button(.Lt, 2200)
+    b.button(.Lt, 9000)
+    b.button(.A, 9100)
+    b.button(.A, 9200)
+    b.button(.Y, 9300)
+    b.button(.X, 9400)
+    b.button(.Rt, 9500)
+    assert said(mut b) == "KK <~"
+    assert b.cursor == (9, 1)
+    b.button(.B, 9600)
+    assert b.closed
+}

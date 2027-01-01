@@ -4,7 +4,8 @@ namespace keyboard
 // matter which layout the real keyboard has. Ported from keyboard/src/typing.rs.
 
 /// The part in native/keyboard.c.
-extern service Native {
+pub extern service Native {
+    fn alone(path: [u8]) -> bool = "blood_keyboard_alone"
     fn type_open(layout: [u8]) -> i32 = "blood_keyboard_type_open"
     fn type_press(key: u32, held: u32) -> bool = "blood_keyboard_type_press"
     fn type_close() = "blood_keyboard_type_close"
@@ -46,4 +47,10 @@ priv fn Typist.char(typist: Typist, c: u32) -> bool needs { Native } {
         .Some(key) => Native.type_press(key.code, key.held),
         .None => true,
     }
+}
+
+/// Whether this is the only keyboard. If there already was one, it closes that one.
+pub fn is_alone() -> bool needs { Native, std.sys.Env } {
+    let .Some(dir) = std.sys.Env.var("XDG_RUNTIME_DIR") else { return true }
+    Native.alone(std.bytes.of_str("$dir/adamite-keyboard.lock"))
 }

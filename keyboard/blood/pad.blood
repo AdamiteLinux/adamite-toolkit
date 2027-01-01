@@ -138,6 +138,8 @@ pub struct Pads {
     priv open: Vec<Open> = []
 }
 
+pub fn Pads.new() -> Pads { Pads {} }
+
 pub fn Pads.any(pads: Pads) -> bool { pads.open.len() > 0 }
 
 /// The files that have something to read when a button is pressed.

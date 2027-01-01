@@ -4,6 +4,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <linux/input.h>
+#include <signal.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -139,3 +140,21 @@ int32_t blood_keyboard_pad_read(int32_t fd, int32_t *out, size_t out_size) {
 }
 
 void blood_keyboard_pad_close(int32_t fd) { close(fd); }
+
+// Whether this is the only keyboard, which it stays until it ends. If there already was one, that one is told
+// to close. `path` is a file that both know.
+bool blood_keyboard_alone(const uint8_t *path, size_t path_size) {
+    char name[256];
+    if (path_size >= sizeof name) return true;
+    memcpy(name, path, path_size);
+    name[path_size] = 0;
+    // It stays open: closing it would give up the lock.
+    int fd = open(name, O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0600);
+    if (fd < 0) return true;
+    struct flock lock = {.l_type = F_WRLCK, .l_whence = SEEK_SET};
+    if (fcntl(fd, F_SETLK, &lock) == 0) return true;
+    // The kernel says who has it, so this can't hit another program that got an old number.
+    if (fcntl(fd, F_GETLK, &lock) == 0 && lock.l_type != F_UNLCK && lock.l_pid > 0) kill(lock.l_pid, SIGTERM);
+    close(fd);
+    return false;
+}
