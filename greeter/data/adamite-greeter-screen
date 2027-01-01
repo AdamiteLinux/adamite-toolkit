@@ -1,0 +1,21 @@
+#!/bin/sh
+# What runs inside Cage: sets the scale, then tells the greeter the name of the display.
+# Cage shows everything at scale 1, far too small on a 7-inch screen. This is phoc's rule: a step for
+# every 180 DPI, with at least 540 pixels of height left. Some screens report only their shape as their
+# size, so those are skipped.
+# shortcut: a screen plugged in later stays at 1. Run this again on changes if a dense one needs more.
+wlr-randr | awk '
+    /^[^ ]/ { name = $1; mm = 0 }
+    /Physical size:/ && !/ (16x(9|10)|160x(90|100)|1600x(900|1000)) mm/ { split($3, size, "x"); mm = size[2] }
+    /current/ && mm > 0 {
+        split($1, mode, "x")
+        steps = mode[2] * 25.4 / mm / 180
+        scale = int(steps) + (steps > int(steps))
+        most = int(mode[2] / 540)
+        if (scale > most) scale = most
+        if (scale > 1) print name, scale
+    }' |
+while read -r name scale; do wlr-randr --output "$name" --scale "$scale"; done
+echo "$WAYLAND_DISPLAY"
+# Stops at once, since nobody reads this, until the greeter is gone. Then it ends, and Cage with it.
+exec yes 2>/dev/null

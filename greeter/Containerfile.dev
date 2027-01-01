@@ -1,0 +1,27 @@
+# Everything needed to build, test and try the greeter. See "Building" in HANDOFF.md.
+FROM registry.fedoraproject.org/fedora:45
+RUN dnf -y install --setopt=install_weak_deps=False \
+        cargo clippy rustfmt gcc gtk4-devel libadwaita-devel \
+        gtk4-layer-shell-devel pam-devel fprintd-pam labwc grim wlrctl \
+        greetd cage wlr-randr swayidle dbus-daemon python3-gobject adwaita-icon-theme wtype && \
+    dnf clean all
+# For bench.sh: what GTK starts in the real image, unless it's told not to.
+RUN dnf -y install --setopt=install_weak_deps=False \
+        at-spi2-core dconf gvfs xdg-desktop-portal-gtk && \
+    dnf clean all
+# The rest is for try.sh: a few people, and a greetd that opens the greeter as a window.
+RUN useradd -c "Ana Souza" ana && useradd bob && useradd -c "Carla Dias" carla && useradd user && \
+    printf '%s:password\n' ana bob carla user | chpasswd -c SHA512 && \
+    useradd guest && usermod -p '' guest
+RUN printf '%s\n' 'auth required pam_unix.so nullok' 'account required pam_unix.so' \
+        'session required pam_permit.so' > /etc/pam.d/greetd && \
+    printf '%s required pam_permit.so\n' auth account session > /etc/pam.d/greetd-greeter && \
+    printf '%s\n' '[terminal]' 'vt = "none"' '[general]' 'source_profile = false' \
+        '[default_session]' 'user = "root"' \
+        'command = "env WAYLAND_DISPLAY=/run/desktop XDG_RUNTIME_DIR=/run WLR_RENDERER=pixman adamite-greeter-session"' \
+        > /etc/greetd/config.toml
+# Lets pretend-status.py stand in for UPower and NetworkManager.
+RUN printf '%s\n' '<busconfig><policy user="root"><allow own="*"/><allow send_destination="*"/></policy></busconfig>' \
+        > /etc/dbus-1/system.d/pretend-status.conf
+# greetd keeps all its memory from being swapped out. With a container's limit for that, it can't load PAM's modules.
+RUN echo 'int mlockall(int flags) { return 0; }' | gcc -shared -o /usr/lib64/no-mlockall.so -xc -

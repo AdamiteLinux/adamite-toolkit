@@ -1,0 +1,20 @@
+# Locks the screen of the running desktop with the login window. Starting it returns once the screen is locked,
+# and starting it again does nothing.
+[Unit]
+Description=Adamite lock screen
+PartOf=graphical-session.target
+# The screen stays locked if this crashes, so never give up on bringing the window back.
+StartLimitIntervalSec=0
+
+[Service]
+Type=notify
+ExecStart=/usr/bin/adamite-lock
+Restart=on-failure
+# It couldn't lock: something else already has, or the desktop can't or is gone.
+RestartPreventExitStatus=3
+# The same as in adamite-greeter-session, which says why.
+Environment=GDK_DEBUG=no-portals ADW_DISABLE_PORTAL=1 GSETTINGS_BACKEND=memory GIO_USE_VFS=local
+Environment=GSK_RENDERER=cairo GTK_THEME=Adwaita-empty
+# No other program gets to see the password, and the user's own GTK style can't hide anything here.
+Environment=GTK_IM_MODULE=gtk-im-context-simple XDG_CONFIG_HOME=/var/empty
+UnsetEnvironment=GTK_PATH GTK_MODULES GTK_DEBUG LD_PRELOAD

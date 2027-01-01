@@ -1,0 +1,4 @@
+#%PAM-1.0
+# For unlocking the screen. The session is already open, so an expired account or password doesn't matter.
+auth       include      system-auth
+account    required     pam_permit.so

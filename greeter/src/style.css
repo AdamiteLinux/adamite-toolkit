@@ -1,0 +1,185 @@
+/* Adamite's dark turquoise. The tall controls are for fingers. */
+:root {
+  --accent-color: #40e0d0;
+  --accent-bg-color: #40e0d0;
+  --accent-fg-color: #121716;
+  --window-bg-color: #121716;
+  --window-fg-color: #dde4e2;
+  --popover-bg-color: #1e2524;
+  --popover-fg-color: #dde4e2;
+  --dialog-bg-color: #1e2524;
+  --dialog-fg-color: #dde4e2;
+}
+
+window,
+popover {
+  font-size: 13pt;
+}
+
+button,
+entry {
+  min-height: 46px;
+  min-width: 46px;
+}
+
+/* Digits leave the top and bottom of the line empty. */
+.clock .time {
+  line-height: 0.7;
+  font-weight: 500;
+}
+
+.clock .date {
+  opacity: 0.8;
+}
+
+.clock.small .time {
+  font-size: 36pt;
+}
+
+.clock.medium .time {
+  font-size: 72pt;
+}
+
+.clock.medium .date {
+  font-size: 19pt;
+}
+
+.clock.large .time {
+  font-size: 110pt;
+}
+
+.clock.large .date {
+  font-size: 28pt;
+}
+
+dropdown.sessions,
+button.corner {
+  font-size: 15pt;
+}
+
+dropdown.sessions > button,
+button.corner {
+  min-height: 54px;
+  border-radius: 16px;
+}
+
+dropdown.sessions > button {
+  min-width: 190px;
+}
+
+button.corner {
+  padding: 5px 14px;
+  font-weight: bold;
+  -gtk-icon-size: 24px;
+}
+
+dropdown.sessions listview > row {
+  min-height: 56px;
+  padding: 0 12px;
+  border-radius: 12px;
+}
+
+dropdown.sessions listview > row:selected {
+  background: rgb(64 224 208 / 20%);
+}
+
+/* A transform, not a smaller size, so the carousel keeps its layout during a swipe. */
+button.face {
+  min-width: 196px;
+  padding: 4px 12px 8px;
+  border: 2px solid rgb(255 255 255 / 10%);
+  border-radius: 28px;
+  background: #1e2524;
+  transform: scale(0.8);
+  transition: transform 200ms ease-out;
+}
+
+button.face.middle {
+  border-color: transparent;
+  background:
+    linear-gradient(#233231, #1a2322) padding-box,
+    linear-gradient(135deg, #40e0d0, #4a8dff) border-box;
+  transform: none;
+}
+
+/* Inside the border, which would hide it. */
+button.face:focus-visible {
+  outline: 3px solid var(--window-fg-color);
+  outline-offset: -8px;
+}
+
+carouselindicatordots {
+  margin: -6px 0;
+}
+
+button.face label {
+  font-size: 15pt;
+  font-weight: 500;
+}
+
+button.face.middle label {
+  font-weight: bold;
+}
+
+.answer entry,
+.answer button {
+  min-height: 48px;
+  padding-top: 0;
+  padding-bottom: 0;
+}
+
+/* The text stops before the eye. */
+.answer entry {
+  padding-right: 48px;
+}
+
+.answer.caps entry {
+  padding-right: 144px;
+}
+
+/* Left of the eye. */
+.caps-lock {
+  margin-right: 50px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: #f5c542;
+  color: #121716;
+  font-size: 10pt;
+  font-weight: bold;
+}
+
+button.peek {
+  min-width: 48px;
+  padding: 0;
+}
+
+/* The power choices cover the whole window instead of sitting in a box. */
+dialog.power dimming {
+  background: var(--window-bg-color);
+}
+
+dialog.power sheet {
+  background: none;
+  border-radius: 0;
+  box-shadow: none;
+  outline: none;
+}
+
+button.choice {
+  min-width: 140px;
+  min-height: 140px;
+}
+
+/* The keys have their own style, in adamite-keyboard. Room for the picture after the name. */
+.gamepad button.view {
+  padding-right: 32px;
+}
+
+/* The other one shows it instead of its own, or both wouldn't fit next to the arrow on a 7-inch screen. */
+.gamepad .badged > button image {
+  opacity: 0;
+}
+
+.badged > button:not(.view) ~ .badge {
+  margin-right: 16px;
+}

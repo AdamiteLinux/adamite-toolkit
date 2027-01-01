@@ -1,0 +1,18 @@
+[package]
+name = "adamite-greeter"
+version = "0.3.0"
+edition = "2024"
+license = "AGPL-3.0-only"
+publish = false
+
+[dependencies]
+adamite-keyboard = { git = "https://github.com/AdamiteLinux/adamite-keyboard", tag = "v0.1.1" }
+adw = { package = "libadwaita", version = "0.9", features = ["v1_6"] }
+gtk = { package = "gtk4", version = "0.11", features = ["v4_16"] }
+gtk4-session-lock = "0.5"
+serde_json = "1"
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true

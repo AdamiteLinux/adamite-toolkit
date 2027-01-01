@@ -1,0 +1,17 @@
+# Locks the screen before the device sleeps, and when `loginctl lock-session` asks for it. Only for desktops
+# without a lock screen of their own that does this, or both would try.
+[Unit]
+Description=Lock the screen before sleep and on request
+PartOf=graphical-session.target
+After=graphical-session.target
+
+[Service]
+# -w holds the sleep back until the screen is locked.
+ExecStart=/usr/bin/swayidle -w -C /dev/null \
+    lock "systemctl --user start adamite-lock.service" \
+    before-sleep "systemctl --user start adamite-lock.service"
+Restart=on-failure
+RestartSec=1
+
+[Install]
+WantedBy=hyprland-session.target niri.service

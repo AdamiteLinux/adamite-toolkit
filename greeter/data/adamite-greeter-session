@@ -1,0 +1,59 @@
+#!/bin/sh
+# What greetd runs.
+
+# The greeter draws without the graphics card, so Cage doesn't need its driver either, and loading that takes
+# longer than everything else. But a screen on a second card can't show such a picture. So only do this if
+# all connected screens are on one card, and leave the others alone.
+cards=
+for status in /sys/class/drm/card*-*/status; do
+    state=
+    read -r state 2>/dev/null <"$status"
+    [ "$state" = connected ] || continue
+    card=${status#/sys/class/drm/}
+    card=${card%%-*}
+    case " $cards " in *" $card "*) ;; *) cards="$cards $card" ;; esac
+done
+case $cards in
+    " card"*" card"* | "") ;;
+    *) export WLR_RENDERER=pixman WLR_DRM_DEVICES="/dev/dri/${cards# }" ;;
+esac
+# Whether these layouts and their variants exist, both separated by commas. With one that doesn't, Cage would
+# ignore the keyboard, even the keys for a text login.
+known() {
+    layouts=$1, variants=$2,
+    while [ "$layouts" ]; do
+        variant=${variants%%,*}
+        grep -qsF "xkb_symbols \"${variant:+$variant\"}" \
+            "/etc/xkb/symbols/${layouts%%,*}" "/usr/share/X11/xkb/symbols/${layouts%%,*}" || return
+        layouts=${layouts#*,} variants=${variants#*,}
+    done
+}
+# The keyboard layout, from where localectl or else the installer saved it. Cage would always take US, and a
+# right password would come out wrong. Not run as a script, or a mistake in the file would end this one.
+for file in /etc/vconsole.conf /etc/X11/xorg.conf.d/00-keyboard.conf; do
+    layout=$(sed -nE 's/^\s*(Option\s+")?Xkb(Layout|Model|Variant|Options)"?[= \t]\s*["'\'']?([a-z0-9_,:()+.-]+)["'\'']?\s*$/XKB_DEFAULT_\U\2\E=\3/Ip' "$file" 2>/dev/null)
+    case $layout in *_LAYOUT=*) ;; *) continue ;; esac
+    export $layout
+    known "$XKB_DEFAULT_LAYOUT" "$XKB_DEFAULT_VARIANT" && break
+    unset XKB_DEFAULT_LAYOUT XKB_DEFAULT_MODEL XKB_DEFAULT_VARIANT XKB_DEFAULT_OPTIONS
+done
+# GTK would otherwise:
+# - ask the desktop portal for settings, which starts it and several other programs, and wait up to 25 s
+export GDK_DEBUG=no-portals ADW_DISABLE_PORTAL=1
+# - start dconf to read settings that nobody changes for this user
+export GSETTINGS_BACKEND=memory
+# - start gvfs, for opening files over the network
+export GIO_USE_VFS=local
+# - start the accessibility bus. Take this out once the login screen can start a screen reader.
+export GTK_A11Y=none
+# - load a graphics driver, which takes longer than drawing this window without one
+export GSK_RENDERER=cairo
+# - read two complete themes. src/adwaita.css has the part that is needed.
+export GTK_THEME=Adwaita-empty
+# Both start at once, and this ends when both have ended. Cage needs -s for the switch to a text login with
+# Ctrl+Alt+F2, and -m last to use one screen instead of stretching the window over all of them.
+cage -s -m last -- adamite-greeter-screen | adamite-greeter &
+# greetd only stops this script. Without the greeter, Cage ends by itself, and the second wait is for that.
+trap 'kill $!' TERM
+wait
+wait

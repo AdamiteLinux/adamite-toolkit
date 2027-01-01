@@ -1,0 +1,4 @@
+#%PAM-1.0
+# For the Fingerprint button of the lock screen. If this fails, the password can still be entered.
+auth       required     pam_fprintd.so timeout=10
+account    include      adamite-lock

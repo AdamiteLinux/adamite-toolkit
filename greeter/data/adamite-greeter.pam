@@ -1,0 +1,10 @@
+#%PAM-1.0
+# greetd's own settings, plus the fingerprint reader. Set `service = "adamite-greeter"` under [general] in
+# greetd's configuration to use it. PAM can't wait for a password and a finger at once, so the reader is only
+# asked when the greeter puts the user in this file, for the Fingerprint button.
+auth       [success=ignore default=1] pam_listfile.so item=user sense=allow file=/var/lib/greetd/.local/share/adamite-greeter/fingerprint onerr=fail quiet
+-auth      sufficient   pam_fprintd.so timeout=10
+auth       include      greetd
+account    include      greetd
+password   include      greetd
+session    include      greetd
