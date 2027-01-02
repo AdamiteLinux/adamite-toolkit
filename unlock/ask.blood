@@ -55,10 +55,16 @@ pub fn Field.clear(mut field: Field) {
     field.text.clear()
 }
 
-/// What goes to the socket: a plus and the password.
+/// What goes to the socket: a plus and the password. The dashes of a recovery key can be left out, since they're on
+/// another page of the touch keyboard. It's 64 of systemd's 16 letters, with a dash after every eighth.
 pub fn Field.answer(field: Field) -> Vec<u8> {
+    let letters = keyboard.code_points("cbdefghijklnrtuv")
+    let recovery = field.text.len() == 64 && field.text.all({ c => letters.contains(c) })
     let s = "+"
-    for c in field.text { std.text.push_scalar(mut s, c) }
+    for i in 0..field.text.len() {
+        if recovery && i > 0 && i % 8 == 0 { s.push("-") }
+        std.text.push_scalar(mut s, field.text[i])
+    }
     std.bytes.of_str(s)
 }
 

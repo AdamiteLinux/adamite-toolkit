@@ -255,7 +255,7 @@ fn Screen.draw(s: Screen) needs { Native } {
     let (note, ink) = if s.sure is .Some(_) { ("Press it again to turn off", TEXT) }
         else if waiting { ("Checking…", TEXT) }
         else if s.wrong { ("That didn’t work. Try again.", WRONG) }
-        else { ("Type your recovery key or password", FAINT) }
+        else { ("Type your recovery key, with or without its dashes", FAINT) }
     s.say(note, middle, y + 62.0, 17.0, ink)
     if s.ask is .Some(ask) { s.say(ask.message, middle, y + 90.0, 12.0, FAINT) }
     s.draw_field(middle, y)

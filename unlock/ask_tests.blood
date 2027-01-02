@@ -34,3 +34,15 @@ test "keys of a real keyboard" {
     let escape: [u8; 1] = [27]
     assert keys(escape) == [Key.Escape]
 }
+
+test "a recovery key gets its dashes" {
+    let key = "cbdefghi-jklnrtuv-cccccccc-vvvvvvvv-cbdefghi-jklnrtuv-cccccccc-vvvvvvvv"
+    let (bare, whole) = (Field {}, Field {})
+    for c in keyboard.code_points(key) { whole.type(c); if c != 45 { bare.type(c) } }
+    assert bare.answer() == std.bytes.of_str("+$key")
+    assert whole.answer() == std.bytes.of_str("+$key")
+    // Not one: a letter that recovery keys don't have.
+    bare.back()
+    bare.type(97)
+    assert bare.answer().len() == 65
+}
