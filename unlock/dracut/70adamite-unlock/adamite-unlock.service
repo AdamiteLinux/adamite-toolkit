@@ -1,0 +1,11 @@
+[Unit]
+Description=Touch prompt for disk passwords
+DefaultDependencies=no
+# Sets the keyboard layout.
+After=systemd-vconsole-setup.service
+Before=shutdown.target initrd-switch-root.target emergency.service
+Conflicts=shutdown.target initrd-switch-root.target emergency.service systemd-ask-password-console.path
+OnFailure=systemd-ask-password-console.path
+
+[Service]
+ExecStart=/usr/bin/adamite-unlock

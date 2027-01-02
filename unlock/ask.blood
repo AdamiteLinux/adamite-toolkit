@@ -1,0 +1,90 @@
+/// Answers systemd's password requests: https://systemd.io/PASSWORD_AGENTS. Each is a small file, and the answer
+/// goes to the socket it names. Nothing here touches the system, so the tests cover it.
+namespace unlock
+
+pub struct Ask {
+    pub file: str,
+    /// What systemd says it's for.
+    pub message: str = "",
+    /// What's asking, the same again after a wrong password.
+    pub id: str = "",
+    pub socket: str = "",
+    pub pid: i32 = 0,
+    /// When it stops waiting, on the monotonic clock, in microseconds. 0 is never.
+    pub until: u64 = 0,
+}
+
+/// Reads a request. Nothing if it's not one that can be answered.
+pub fn parse(file: str, text: str) -> Option<Ask> {
+    let ask = Ask { file: file.clone() }
+    for line in text.split("\n") {
+        let parts = line.split("=")
+        if parts.len() < 2 { continue }
+        let value = line[parts[0].len() + 1..line.len()].trim()
+        match parts[0].trim() {
+            "Message" => ask.message = value.clone()
+            "Id" => ask.id = value.clone()
+            "Socket" => ask.socket = value.clone()
+            "PID" => ask.pid = (try std.text.parse_i64(value)).ok().map({ move n => n.to_i32() }) ?? 0
+            "NotAfter" => ask.until = (try std.text.parse_u64(value)).ok() ?? 0
+            _ => ()
+        }
+    }
+    if ask.socket == "" { .None } else { .Some(move ask) }
+}
+
+/// The password being typed.
+pub struct Field {
+    pub text: Vec<u32> = [],
+}
+
+/// systemd doesn't take longer ones.
+const LONGEST: u64 = 511
+
+pub fn Field.type(mut field: Field, c: u32) { if c >= 32 && c != 127 && field.text.len() < LONGEST { field.text.push(c) } }
+
+pub fn Field.back(mut field: Field) {
+    if field.text.len() == 0 { return }
+    // Or it would stay in memory.
+    field.text[field.text.len() - 1] = 0
+    let _ = try field.text.pop()
+}
+
+pub fn Field.clear(mut field: Field) {
+    for i in 0..field.text.len() { field.text[i] = 0 }
+    field.text.clear()
+}
+
+/// What goes to the socket: a plus and the password.
+pub fn Field.answer(field: Field) -> Vec<u8> {
+    let s = "+"
+    for c in field.text { std.text.push_scalar(mut s, c) }
+    std.bytes.of_str(s)
+}
+
+/// What a real keyboard sent.
+@derive(std.Eq)
+pub enum Key {
+    Char(u32),
+    Back,
+    Clear,
+    Enter,
+    Escape,
+}
+
+/// Takes apart what the console gives for the keys pressed. Arrows and such come as an escape and more.
+pub fn keys(bytes: [u8]) -> Vec<Key> {
+    let out: Vec<Key> = []
+    if bytes.len == 0 { return out }
+    if bytes[0] == 27 {
+        if bytes.len == 1 { out.push(.Escape) }
+        return out
+    }
+    for c in keyboard.code_points(std.text.from_utf8_lossy(bytes)) {
+        if c == 13 || c == 10 { out.push(.Enter) }
+        else if c == 8 || c == 127 { out.push(.Back) }
+        else if c == 21 { out.push(.Clear) }
+        else if c >= 32 && c != 0xFFFD { out.push(.Char(c)) }
+    }
+    out
+}

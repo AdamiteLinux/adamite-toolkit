@@ -1,0 +1,17 @@
+Package {
+    name: "unlock"
+    version: "0.1.0"
+    entry: "unlock.main"
+    deps: [
+        // shortcut: its C code also links libwayland-client, which nothing here uses. Split it if that ever matters.
+        Dep { name: "keyboard", allow_ffi: true }
+    ]
+    ffi: Ffi {
+        symbols: ["blood_unlock_*"]
+        linux: Link {
+            c_sources: ["native/screen.c", "native/input.c"]
+            c_flags: ["-std=c23", "-Wall", "-Wextra", "-I/usr/include/libdrm", "-I/usr/include/freetype2"]
+            libs: ["drm", "freetype", "m"]
+        }
+    }
+}

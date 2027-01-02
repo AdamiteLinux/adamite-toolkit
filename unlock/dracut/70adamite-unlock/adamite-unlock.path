@@ -1,0 +1,9 @@
+[Unit]
+Description=Disk password requests for the touch prompt
+DefaultDependencies=no
+Before=paths.target cryptsetup.target shutdown.target emergency.service
+Conflicts=shutdown.target emergency.service systemd-ask-password-console.path
+
+[Path]
+DirectoryNotEmpty=/run/systemd/ask-password
+MakeDirectory=yes

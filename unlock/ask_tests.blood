@@ -1,0 +1,36 @@
+namespace unlock
+
+test "reads a request" {
+    let text = "[Ask]\nPID=412\nSocket=/run/systemd/ask-password/sck.7\nAcceptCached=1\nEcho=0\nNotAfter=90000000\nMessage=Key for root = disk (luks-1):\nId=cryptsetup:/dev/vda3\n"
+    let .Some(ask) = parse("ask.x", text) else { assert false; return }
+    assert ask.pid == 412
+    assert ask.socket == "/run/systemd/ask-password/sck.7"
+    assert ask.until == 90000000
+    assert ask.message == "Key for root = disk (luks-1):"
+    assert ask.id == "cryptsetup:/dev/vda3"
+}
+
+test "a request without a socket can't be answered" {
+    assert parse("ask.x", "[Ask]\nMessage=Hello\n") is .None
+    assert parse("ask.x", "") is .None
+}
+
+test "typing, deleting and answering" {
+    let field = Field {}
+    for c in [97u32, 233, 10, 98] { field.type(c) }
+    assert field.text == [97, 233, 98]
+    field.back()
+    assert field.answer() == [43, 97, 195, 169]
+    field.clear()
+    field.back()
+    assert field.answer() == [43]
+}
+
+test "keys of a real keyboard" {
+    let all: [u8; 6] = [97, 195, 169, 127, 21, 13]
+    assert keys(all) == [Key.Char(97), Key.Char(233), Key.Back, Key.Clear, Key.Enter]
+    let arrow: [u8; 3] = [27, 91, 65]
+    assert keys(arrow).len() == 0
+    let escape: [u8; 1] = [27]
+    assert keys(escape) == [Key.Escape]
+}
