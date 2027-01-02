@@ -215,8 +215,10 @@ fn Screen.fit(mut s: Screen) needs { Native } {
 /// How high the touch keyboard is: nothing while a real one makes it unneeded. A controller always needs it.
 fn Screen.keys(s: Screen) -> f32 { if s.chosen ?? (s.pad || !s.real) { KEYS } else { 0.0 } }
 
-/// The middle of the buttons in the corner: the power button, and left of it the one for the touch keyboard.
-fn Screen.corner(s: Screen, i: f32) -> (f32, f32) { (s.width - 44.0 - 60.0 * i, 40.0) }
+/// How wide the two buttons at the right are, and the middle of the lower one, which stays above the touch keyboard.
+const POWER: f32 = 104.0
+const KEYBOARD: f32 = 132.0
+fn Screen.low(s: Screen) -> f32 { s.height - s.keys() - 40.0 }
 
 /// Where the password field is: its left side, its middle and its width.
 fn Screen.place(s: Screen) -> (f32, f32, f32) {
@@ -229,8 +231,8 @@ fn Screen.touch(mut s: Screen, what: i32, finger: i64, x: f32, y: f32, now: u64)
     let (left, middle, w) = s.place()
     match what {
         0 => if y >= top { s.board.down(finger, x, y - top, now) }
-            else if y < 76.0 && x >= s.corner(0.0).0 - 30.0 { s.power(now) }
-            else if y < 76.0 && x >= s.corner(1.0).0 - 30.0 { s.board.cancel(); s.chosen = .Some(s.keys() == 0.0) }
+            else if y < 76.0 && x >= s.width - POWER - 28.0 { s.power(now) }
+            else if y >= s.low() - 32.0 && x >= s.width - KEYBOARD - 28.0 { s.board.cancel(); s.chosen = .Some(s.keys() == 0.0) }
             else if s.keys() == 0.0 && x >= left + w - 56.0 && x < left + w && y >= middle - 28.0 && y < middle + 28.0 { s.shown = !s.shown }
         1 => s.board.moved(finger, x)
         _ => s.board.up(finger, true)
@@ -292,7 +294,7 @@ fn Screen.draw(s: Screen) needs { Native } {
     s.say(note, middle, y + 62.0, 17.0, ink)
     if s.ask is .Some(ask) { s.say(ask.message, middle, y + 90.0, 12.0, FAINT) }
     s.draw_field()
-    s.draw_corner()
+    s.draw_buttons()
     if s.mouse is .Some(at) && s.keys() == 0.0 { s.draw_pointer(at.0, at.1) }
     if s.keys() == 0.0 { return }
 
@@ -357,20 +359,23 @@ fn Screen.draw_pointer(s: Screen, x: f32, y: f32) needs { Native } {
     }
 }
 
-fn Screen.draw_corner(s: Screen) needs { Native } {
+fn Screen.draw_buttons(s: Screen) needs { Native } {
     // A circle, open at the top.
     let arc: Vec<(f32, f32)> = [(16.2, 6.8), (18.6, 9.6), (19.4, 13.0), (18.3, 16.9), (15.5, 19.6), (12.0, 20.5), (8.5, 19.6), (5.7, 16.9), (4.6, 13.0), (5.4, 9.6), (7.8, 6.8)]
     let bar: Vec<(f32, f32)> = [(12.0, 3.5), (12.0, 11.5)]
-    s.draw_button(s.corner(0.0), [arc, bar], s.sure is .Some(_))
-    if s.pad { s.say("MENU", s.corner(0.0).0, 78.0, 10.0, FAINT) }
+    s.draw_button("Power", POWER, 40.0, [arc, bar], s.sure is .Some(_))
+    if s.pad { s.say("MENU", s.width - 20.0 - POWER / 2.0, 78.0, 10.0, FAINT) }
     // A keyboard.
     let frame: Vec<(f32, f32)> = [(2.5, 6.0), (21.5, 6.0), (21.5, 18.0), (2.5, 18.0), (2.5, 6.0)]
-    s.draw_button(s.corner(1.0), [frame, [(6.5, 10.0), (7.0, 10.0)], [(11.8, 10.0), (12.2, 10.0)], [(17.0, 10.0), (17.5, 10.0)], [(8.0, 14.0), (16.0, 14.0)]], s.keys() > 0.0)
+    s.draw_button("Keyboard", KEYBOARD, s.low(), [frame, [(6.5, 10.0), (7.0, 10.0)], [(11.8, 10.0), (12.2, 10.0)], [(17.0, 10.0), (17.5, 10.0)], [(8.0, 14.0), (16.0, 14.0)]], s.keys() > 0.0)
 }
 
-fn Screen.draw_button(s: Screen, at: (f32, f32), lines: Vec<Vec<(f32, f32)>>, on: bool) needs { Native } {
-    s.box(at.0 - 24.0, at.1 - 24.0, 48.0, 48.0, 14.0, if on { ACCENT } else { DARK })
-    s.icon(lines, at.0, at.1, if on { ON_ACCENT } else { TEXT })
+fn Screen.draw_button(s: Screen, name: str, w: f32, y: f32, lines: Vec<Vec<(f32, f32)>>, on: bool) needs { Native } {
+    let (x, ink) = (s.width - 20.0 - w, if on { ON_ACCENT } else { TEXT })
+    s.box(x, y - 24.0, w, 48.0, 14.0, if on { ACCENT } else { DARK })
+    s.icon(lines, x + 26.0, y, ink)
+    // In the middle of what the icon leaves.
+    s.say(name, x + (w + 30.0) / 2.0, y + 5.5, 16.0, ink)
 }
 
 /// The lines of an icon, on a grid of 24 by 24, as in the touch keyboard.
