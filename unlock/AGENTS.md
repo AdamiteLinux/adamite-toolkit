@@ -7,6 +7,7 @@ Unlocks the disk at startup with touch, a mouse, a game controller or a keyboard
 - `native/screen.c`: drawing with the processor on DRM dumb buffers, and FreeType. `native/input.c`: touch, mice and touchpads, the console's
   keyboard, and the requests' sockets.
 - The keys, held letters and controllers are the package in `../keyboard/blood`. Its close key shows the password here.
+  They hide while there's a real keyboard, unless there's a controller, which needs them. A button shows or hides them.
 - `dracut/70adamite-unlock`: puts it in the initramfs, only when a dracut config asks for it. systemd's text prompt starts
   if the program fails: Esc, no screen for 10 seconds, or a crash.
 

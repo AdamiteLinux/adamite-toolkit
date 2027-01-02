@@ -37,7 +37,7 @@ static int touch_count;
 // A mouse, or a touchpad, which moves the pointer by how a finger moves on it.
 struct mouse {
     int fd, number;
-    bool pad, on, fresh;
+    bool pad, on, fresh, keys;  // Some receivers are a mouse and a keyboard in one.
     struct input_absinfo x, y;
     float at_x, at_y, dx, dy, far;
     int64_t since;
@@ -45,14 +45,17 @@ struct mouse {
 
 static struct mouse mice[DEVICES];
 static int mouse_count;
+static bool keyboard;
 static float mouse_x = -1, mouse_y;
 static int watch = -1, terminal = -1, before;
 static volatile sig_atomic_t stopped;
 
 static bool has(const uint8_t *bits, int bit) { return bits[bit / 8] >> bit % 8 & 1; }
 
-// Opens the touchscreens, mice and touchpads that weren't yet.
+// Opens the touchscreens, mice and touchpads that weren't yet, and looks for a real keyboard.
 void blood_unlock_touch_look(void) {
+    keyboard = false;
+    for (int i = 0; i < mouse_count; i++) keyboard |= mice[i].keys;
     for (int n = 0; n < 64; n++) {
         bool open_already = false;
         for (int i = 0; i < touch_count; i++) open_already |= touches[i].number == n;
@@ -67,8 +70,11 @@ void blood_unlock_touch_look(void) {
         ioctl(fd, EVIOCGBIT(EV_ABS, sizeof axes), axes);
         ioctl(fd, EVIOCGBIT(EV_REL, sizeof rels), rels);
         ioctl(fd, EVIOCGBIT(EV_KEY, sizeof keys), keys);
+        bool letters = has(keys, KEY_Q) && has(keys, KEY_A) && has(keys, KEY_Z) && has(keys, KEY_SPACE) && has(keys, KEY_ENTER);
+        keyboard |= letters;
         struct touch t = {.fd = fd, .number = n};
-        struct mouse m = {.fd = fd, .number = n, .pad = has(props, INPUT_PROP_POINTER) && has(axes, ABS_X)};
+        struct mouse m = {.fd = fd, .number = n, .keys = letters,
+                          .pad = has(props, INPUT_PROP_POINTER) && has(axes, ABS_X)};
         if (has(props, INPUT_PROP_DIRECT)) {
             t.many = has(axes, ABS_MT_SLOT) && has(axes, ABS_MT_POSITION_X);
             if (touch_count < DEVICES && ioctl(fd, EVIOCGABS(t.many ? ABS_MT_POSITION_X : ABS_X), &t.x) >= 0 &&
@@ -89,6 +95,9 @@ void blood_unlock_touch_look(void) {
         close(fd);
     }
 }
+
+// Whether there was a real keyboard at the last look.
+bool blood_unlock_keyboard(void) { return keyboard; }
 
 // Fills `out` with what the mice did: 0 for pressed, 1 for moved or 2 for let go, and where the pointer is, in a
 // drawing of this size. Returns how many.
