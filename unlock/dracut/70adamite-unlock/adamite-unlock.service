@@ -1,7 +1,7 @@
 [Unit]
 Description=Touch prompt for disk passwords
 DefaultDependencies=no
-# Sets the keyboard layout.
+# Sets the keyboard layout, if the initramfs has one. The one chosen at install is on the encrypted disk.
 After=systemd-vconsole-setup.service
 Before=shutdown.target initrd-switch-root.target emergency.service
 Conflicts=shutdown.target initrd-switch-root.target emergency.service systemd-ask-password-console.path

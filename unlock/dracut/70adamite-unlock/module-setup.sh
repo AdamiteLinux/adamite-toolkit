@@ -9,13 +9,13 @@ check() {
 }
 
 depends() {
-    echo systemd-ask-password drm
+    echo systemd-ask-password
 }
 
 installkernel() {
-    # Touchscreens and controllers, and the buses they're on.
-    hostonly='' instmods hid-multitouch hid-generic i2c-hid-acpi usbhid xpad hid-asus hid-steam hid-sony hid-playstation \
-        hid-microsoft hid-nintendo virtio_input "=drivers/input/touchscreen" "=drivers/i2c/busses"
+    # dracut already brings HID touchscreens and most controllers. It needs no graphics driver: the kernel has one for
+    # the picture that the firmware set up.
+    hostonly='' instmods xpad "=drivers/input/touchscreen"
 }
 
 install() {
