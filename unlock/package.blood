@@ -1,6 +1,6 @@
 Package {
     name: "unlock"
-    version: "0.1.0"
+    version: "0.1.1"
     entry: "unlock.main"
     deps: [
         // shortcut: its C code also links libwayland-client, which nothing here uses. Split it if that ever matters.

@@ -1,10 +1,11 @@
-// Touchscreens, the console's keyboard, and systemd's password requests.
+// Touchscreens, mice and touchpads, the console's keyboard, and systemd's password requests.
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
 #include <linux/input.h>
 #include <linux/kd.h>
 #include <linux/vt.h>
+#include <math.h>
 #include <poll.h>
 #include <signal.h>
 #include <stdbool.h>
@@ -32,32 +33,119 @@ struct touch {
 
 static struct touch touches[DEVICES];
 static int touch_count;
+
+// A mouse, or a touchpad, which moves the pointer by how a finger moves on it.
+struct mouse {
+    int fd, number;
+    bool pad, on, fresh;
+    struct input_absinfo x, y;
+    float at_x, at_y, dx, dy, far;
+    int64_t since;
+};
+
+static struct mouse mice[DEVICES];
+static int mouse_count;
+static float mouse_x = -1, mouse_y;
 static int watch = -1, terminal = -1, before;
 static volatile sig_atomic_t stopped;
 
 static bool has(const uint8_t *bits, int bit) { return bits[bit / 8] >> bit % 8 & 1; }
 
-// Opens the touchscreens that weren't yet.
+// Opens the touchscreens, mice and touchpads that weren't yet.
 void blood_unlock_touch_look(void) {
-    for (int n = 0; n < 64 && touch_count < DEVICES; n++) {
+    for (int n = 0; n < 64; n++) {
         bool open_already = false;
         for (int i = 0; i < touch_count; i++) open_already |= touches[i].number == n;
+        for (int i = 0; i < mouse_count; i++) open_already |= mice[i].number == n;
         char path[32];
         snprintf(path, sizeof path, "/dev/input/event%d", n);
         int fd = open_already ? -1 : open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
         if (fd < 0) continue;
-        uint8_t props[INPUT_PROP_MAX / 8 + 1] = {0}, axes[ABS_MAX / 8 + 1] = {0};
+        uint8_t props[INPUT_PROP_MAX / 8 + 1] = {0}, axes[ABS_MAX / 8 + 1] = {0}, rels[REL_MAX / 8 + 1] = {0},
+                keys[KEY_MAX / 8 + 1] = {0};
+        ioctl(fd, EVIOCGPROP(sizeof props), props);
+        ioctl(fd, EVIOCGBIT(EV_ABS, sizeof axes), axes);
+        ioctl(fd, EVIOCGBIT(EV_REL, sizeof rels), rels);
+        ioctl(fd, EVIOCGBIT(EV_KEY, sizeof keys), keys);
         struct touch t = {.fd = fd, .number = n};
-        // A touchpad isn't direct: its touches aren't places on the screen.
-        bool ok = ioctl(fd, EVIOCGPROP(sizeof props), props) >= 0 && has(props, INPUT_PROP_DIRECT) &&
-                  ioctl(fd, EVIOCGBIT(EV_ABS, sizeof axes), axes) >= 0;
-        t.many = ok && has(axes, ABS_MT_SLOT) && has(axes, ABS_MT_POSITION_X);
-        ok = ok && ioctl(fd, EVIOCGABS(t.many ? ABS_MT_POSITION_X : ABS_X), &t.x) >= 0 &&
-             ioctl(fd, EVIOCGABS(t.many ? ABS_MT_POSITION_Y : ABS_Y), &t.y) >= 0 &&
-             t.x.maximum > t.x.minimum && t.y.maximum > t.y.minimum;
-        if (ok) touches[touch_count++] = t;
-        else close(fd);
+        struct mouse m = {.fd = fd, .number = n, .pad = has(props, INPUT_PROP_POINTER) && has(axes, ABS_X)};
+        if (has(props, INPUT_PROP_DIRECT)) {
+            t.many = has(axes, ABS_MT_SLOT) && has(axes, ABS_MT_POSITION_X);
+            if (touch_count < DEVICES && ioctl(fd, EVIOCGABS(t.many ? ABS_MT_POSITION_X : ABS_X), &t.x) >= 0 &&
+                ioctl(fd, EVIOCGABS(t.many ? ABS_MT_POSITION_Y : ABS_Y), &t.y) >= 0 &&
+                t.x.maximum > t.x.minimum && t.y.maximum > t.y.minimum) {
+                touches[touch_count++] = t;
+                continue;
+            }
+        } else if (mouse_count < DEVICES && has(keys, BTN_LEFT)) {
+            bool ok = m.pad ? ioctl(fd, EVIOCGABS(ABS_X), &m.x) >= 0 && ioctl(fd, EVIOCGABS(ABS_Y), &m.y) >= 0 &&
+                              m.x.maximum > m.x.minimum && m.y.maximum > m.y.minimum
+                            : has(rels, REL_X) && has(rels, REL_Y);
+            if (ok) {
+                mice[mouse_count++] = m;
+                continue;
+            }
+        }
+        close(fd);
     }
+}
+
+// Fills `out` with what the mice did: 0 for pressed, 1 for moved or 2 for let go, and where the pointer is, in a
+// drawing of this size. Returns how many.
+int32_t blood_unlock_mouse_read(float width, float height, float *out, size_t size) {
+    size_t count = 0;
+    if (mouse_x < 0) mouse_x = width / 2, mouse_y = height / 4;
+    for (int i = 0; i < mouse_count; i++) {
+        struct mouse *m = &mice[i];
+        struct input_event e;
+        ssize_t n = 0;
+        // Three is the most that one event adds.
+        while (count + 3 <= size / 3 && (n = read(m->fd, &e, sizeof e)) == sizeof e) {
+            int did[2], all = 0;
+            int64_t now = (int64_t)e.input_event_sec * 1000 + e.input_event_usec / 1000;
+            if (e.type == EV_REL && e.code == REL_X) m->dx += e.value * .8f;
+            if (e.type == EV_REL && e.code == REL_Y) m->dy += e.value * .8f;
+            if (m->pad && e.type == EV_ABS && (e.code == ABS_X || e.code == ABS_Y)) {
+                bool across = e.code == ABS_X;
+                const struct input_absinfo *a = across ? &m->x : &m->y;
+                float at = (float)(e.value - a->minimum) / (a->maximum - a->minimum) * (across ? width : height);
+                float *last = across ? &m->at_x : &m->at_y;
+                // Where a finger lands isn't a movement.
+                if (m->on && !m->fresh) *(across ? &m->dx : &m->dy) += at - *last;
+                *last = at;
+            }
+            if (m->pad && e.type == EV_KEY && e.code == BTN_TOUCH) {
+                m->on = e.value;
+                // A short touch that stays in place is a click.
+                if (!m->on && now - m->since < 200 && m->far < 8) did[all++] = 0, did[all++] = 2;
+                if (m->on) m->since = now, m->far = 0;
+            }
+            // Also when fingers are added or lifted: the place can jump to another one.
+            if (m->pad && e.type == EV_KEY && e.code >= BTN_TOOL_PEN && e.code <= BTN_TOOL_QUADTAP) m->fresh = true;
+            if (e.type == EV_KEY && e.code == BTN_LEFT && e.value < 2) {
+                did[all++] = e.value ? 0 : 2;
+                m->far = 1000;
+            }
+            if (e.type == EV_SYN) {
+                if (m->dx != 0 || m->dy != 0) did[all++] = 1;
+                mouse_x = fminf(fmaxf(mouse_x + m->dx, 0), width - 1);
+                mouse_y = fminf(fmaxf(mouse_y + m->dy, 0), height - 1);
+                m->far += fabsf(m->dx) + fabsf(m->dy);
+                m->dx = m->dy = 0;
+                m->fresh = false;
+            }
+            for (int d = 0; d < all; d++, count++) {
+                out[count * 3] = did[d];
+                out[count * 3 + 1] = mouse_x;
+                out[count * 3 + 2] = mouse_y;
+            }
+        }
+        if (n < 0 && errno == ENODEV) {
+            close(m->fd);
+            mice[i--] = mice[--mouse_count];
+        }
+    }
+    return (int32_t)count;
 }
 
 static void touch_event(struct touch *t, const struct input_event *e) {
@@ -181,6 +269,7 @@ void blood_unlock_wait(const int32_t *files, size_t count, int32_t ms) {
     all[n++] = (struct pollfd){.fd = watch, .events = POLLIN};
     all[n++] = (struct pollfd){.fd = terminal, .events = POLLIN};
     for (int i = 0; i < touch_count; i++) all[n++] = (struct pollfd){.fd = touches[i].fd, .events = POLLIN};
+    for (int i = 0; i < mouse_count; i++) all[n++] = (struct pollfd){.fd = mice[i].fd, .events = POLLIN};
     for (size_t i = 0; i < count && n < 64; i++) all[n++] = (struct pollfd){.fd = files[i], .events = POLLIN};
     poll(all, n, ms);
 }

@@ -1,10 +1,10 @@
 # adamite-unlock
 
-Unlocks the disk at startup with touch, a game controller or a keyboard. unl0kr from
+Unlocks the disk at startup with touch, a mouse, a game controller or a keyboard. unl0kr from
 [buffybox](https://gitlab.postmarketos.org/postmarketOS/buffybox) gave the idea; no code is taken from it (it's GPL, this is AGPL).
 
 - `main.blood`: the loop, the screen's contents and systemd's requests. `ask.blood`: reading requests, and the password field.
-- `native/screen.c`: drawing with the processor on DRM dumb buffers, and FreeType. `native/input.c`: touch, the console's
+- `native/screen.c`: drawing with the processor on DRM dumb buffers, and FreeType. `native/input.c`: touch, mice and touchpads, the console's
   keyboard, and the requests' sockets.
 - The keys, held letters and controllers are the package in `../keyboard/blood`. Its close key shows the password here.
 - `dracut/70adamite-unlock`: puts it in the initramfs, only when a dracut config asks for it. systemd's text prompt starts

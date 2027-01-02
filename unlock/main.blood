@@ -1,4 +1,4 @@
-/// Unlocks the disk at startup with touch, a game controller or a keyboard. It draws a password field and the touch
+/// Unlocks the disk at startup with touch, a mouse, a game controller or a keyboard. It draws a password field and the touch
 /// keyboard straight to the screen, before there's a desktop, and answers systemd's password requests.
 ///
 /// It fails on purpose when Esc is pressed on a real keyboard, or without a screen: its service then starts systemd's
@@ -30,6 +30,8 @@ const LOOK: u64 = 1000
 const LINGER: u64 = 30000
 /// How long the power button waits for its second press.
 const SURE: u64 = 4000
+/// The mouse's number among the fingers. Touchscreens don't get this far.
+const MOUSE: i64 = 1000
 /// How long to wait for a screen. The graphics driver can take one away for a moment.
 const NO_SCREEN: u64 = 10000
 
@@ -42,6 +44,7 @@ extern service Native {
     fn typed(mut out: [u8]) -> i32 = "blood_unlock_typed"
     fn touch_look() = "blood_unlock_touch_look"
     fn touch_read(mut out: [f32]) -> i32 = "blood_unlock_touch_read"
+    fn mouse_read(width: f32, height: f32, mut out: [f32]) -> i32 = "blood_unlock_mouse_read"
     fn alive(pid: i32) -> bool = "blood_unlock_alive"
     fn clock() -> u64 = "blood_unlock_clock"
     fn answer(path: [u8], answer: [u8]) -> bool = "blood_unlock_answer"
@@ -64,6 +67,8 @@ struct Screen {
     height: f32 = 540.0
     open: bool = false
     pad: bool = false
+    /// The pointer, once a mouse moved.
+    mouse: Option<(f32, f32)> = .None
     field: Field = Field {}
     shown: bool = false
     ask: Option<Ask> = .None
@@ -133,6 +138,14 @@ fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, Native, keyboard.
             let at: [f32; 2] = [0.0; 2]
             Native.turn(touches[i * 4 + 2], touches[i * 4 + 3], mut at)
             s.touch(touches[i * 4].to_i32(), touches[i * 4 + 1].to_i64(), at[0] / s.scale, at[1] / s.scale, now)
+            changed = true
+        }
+        let moves: [f32; 192] = [0.0; 192]
+        let count = Native.mouse_read(s.width, s.height, mut moves).to_u64()
+        for i in 0..count {
+            let (x, y) = (moves[i * 3 + 1], moves[i * 3 + 2])
+            s.mouse = .Some((x, y))
+            s.touch(moves[i * 3].to_i32(), MOUSE, x, y, now)
             changed = true
         }
         for (button, _) in pads.read() {
@@ -255,7 +268,7 @@ fn Screen.draw(s: Screen) needs { Native } {
     let (note, ink) = if s.sure is .Some(_) { ("Press it again to turn off", TEXT) }
         else if waiting { ("Checking…", TEXT) }
         else if s.wrong { ("That didn’t work. Try again.", WRONG) }
-        else { ("Type your recovery key, with or without its dashes", FAINT) }
+        else { ("Type your password or recovery key (dashes optional)", FAINT) }
     s.say(note, middle, y + 62.0, 17.0, ink)
     if s.ask is .Some(ask) { s.say(ask.message, middle, y + 90.0, 12.0, FAINT) }
     s.draw_field(middle, y)
@@ -289,6 +302,7 @@ fn Screen.draw(s: Screen) needs { Native } {
     for f in b.fingers {
         if f.choices is .Some(c) { s.draw_choices(f, c, top + keyboard.EDGE + b.places[f.place].line.to_f32() * cell_h - 46.0) }
     }
+    if s.mouse is .Some(at) { s.draw_pointer(at.0, at.1) }
 }
 
 /// The end of the password, or as many dots.
@@ -302,7 +316,20 @@ fn Screen.draw_field(s: Screen, middle: f32, y: f32) needs { Native } {
     let first: u64 = 0
     while first < out.len() && Native.text(out[first..out.len()], 0.0, 0.0, 22.0 * s.scale, TEXT, false) > (w - 48.0) * s.scale { first += 1 }
     s.text(out[first..out.len()], middle, y + 8.0, 22.0, TEXT)
+    // The cursor, after the text, which is around the middle.
+    let end = Native.text(out[first..out.len()], 0.0, 0.0, 22.0 * s.scale, TEXT, false) / s.scale / 2.0
+    s.box(middle + end + 2.0, y - 13.0, 2.0, 26.0, 1.0, ACCENT)
     for i in 0..out.len() { out[i] = 0 }
+}
+
+/// An arrowhead, filled with lines from its tip, in white around which there's some black.
+fn Screen.draw_pointer(s: Screen, x: f32, y: f32) needs { Native } {
+    for (thick, color) in [(5.0f32, 0x000000u32), (2.0f32, 0xFFFFFFu32)] {
+        for i in 0..8 {
+            let share = i.to_f32() / 7.0
+            Native.line(x * s.scale, y * s.scale, (x + 11.0 * share) * s.scale, (y + 16.0 - 5.0 * share) * s.scale, thick * s.scale, color)
+        }
+    }
 }
 
 fn Screen.draw_power(s: Screen) needs { Native } {

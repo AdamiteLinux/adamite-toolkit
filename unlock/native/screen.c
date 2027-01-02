@@ -200,7 +200,15 @@ void blood_unlock_box(float x, float y, float w, float h, float round, uint32_t 
     if (!canvas) return;
     int right = (int)fminf(ceilf(x + w), width), bottom = (int)fminf(ceilf(y + h), height);
     for (int py = (int)fmaxf(floorf(y), 0); py < bottom; py++) {
+        // Most of a box is away from its edges, and needs no more than the color.
+        bool middle = py >= y + round && py + 1 <= y + h - round, inside = py >= y + 1 && py + 1 <= y + h - 1;
+        float edge = middle ? 1 : fmaxf(round, 1);
+        int from = (int)fmaxf(ceilf(x + edge), 0), to = inside ? (int)fminf(floorf(x + w - edge), width) : 0;
         for (int px = (int)fmaxf(floorf(x), 0); px < right; px++) {
+            if (px == from && to > from) {
+                while (px < to) canvas[(size_t)py * width + px++] = color;
+                if (px >= right) break;
+            }
             // How far outside the box, with its corners rounded off.
             float dx = fabsf(px + .5f - x - w / 2) - w / 2 + round, dy = fabsf(py + .5f - y - h / 2) - h / 2 + round;
             float away = hypotf(fmaxf(dx, 0), fmaxf(dy, 0)) + fminf(fmaxf(dx, dy), 0) - round;
